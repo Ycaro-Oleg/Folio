@@ -30,6 +30,32 @@ impl Default for Pen {
     }
 }
 
+/// Where one end of an arrow is attached to another item (see links.rs).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Bind {
+    /// The item this end follows.
+    pub(crate) to: u64,
+    /// Anchor inside the item's box, 0..1 on each axis. Only precise bindings use it.
+    #[serde(default = "middle")]
+    pub(crate) at: [f32; 2],
+    /// Precise: the end sits exactly on `at` (Alt while dropping). Otherwise the arrow aims at
+    /// the item's center and stops just outside its outline, on the edge facing the other end.
+    #[serde(default)]
+    pub(crate) precise: bool,
+}
+fn middle() -> [f32; 2] {
+    [0.5, 0.5]
+}
+fn unbound(b: &[Option<Bind>; 2]) -> bool {
+    b.iter().all(Option::is_none)
+}
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub(crate) struct Item {
     #[serde(default)]
@@ -61,6 +87,20 @@ pub(crate) struct Item {
     /// Arrows: 0 arrowhead at the end, 1 plain line, 2 arrowheads at both ends.
     #[serde(default)]
     pub(crate) fill: u8,
+    /// Arrows: what the start and the end are attached to. `lines[0]` always holds the
+    /// resolved path, so code that ignores bindings still sees where the arrow is.
+    #[serde(default, skip_serializing_if = "unbound")]
+    pub(crate) binds: [Option<Bind>; 2],
+    /// Arrows: 0 straight, 1 a gentle curve that leaves and enters perpendicular to the edges.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) route: u8,
+    /// Locked items cannot be moved, resized, erased or deleted until unlocked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) locked: bool,
+    /// Labels of the links that start at this item, keyed by the other item's id. They live
+    /// on the item so they travel with its project, its undo history and copy and paste.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) link_labels: Vec<(u64, String)>,
 }
 pub(crate) const SKETCH: usize = 4;
 pub(crate) const NOTE: usize = 5;
@@ -68,7 +108,8 @@ pub(crate) const NOTE: usize = 5;
 /// Rounded rectangle drawn directly on the board.
 pub(crate) const RECT: usize = 7;
 pub(crate) const ELLIPSE: usize = 8;
-/// Straight arrow or line. `lines[0]` holds the two endpoints.
+/// Arrow or line, straight or curved (`route`). `lines[0]` holds its path from end to end;
+/// bound ends (`binds`) follow the items they attach to (see links.rs).
 pub(crate) const ARROW: usize = 9;
 /// Free text label.
 pub(crate) const TEXT: usize = 10;
@@ -225,11 +266,24 @@ impl Item {
         let b = l.and_then(|l| l.last()).copied().unwrap_or([PAD, PAD]);
         [Pos2::from(a) + o, Pos2::from(b) + o]
     }
-    /// Set arrow endpoints in board coordinates and re-fit the box.
+    /// Set arrow endpoints in board coordinates and re-fit the box. Curved and bound arrows
+    /// recompute their path from these ends with `links::reroute`.
     pub(crate) fn set_ends(&mut self, a: Pos2, b: Pos2) {
+        self.set_path(&[a, b]);
+    }
+    /// Arrow path in board coordinates (two points when straight, more when curved).
+    pub(crate) fn path(&self) -> Vec<Pos2> {
+        let o = vec2(self.x, self.y);
+        match self.lines.first() {
+            Some(l) if !l.is_empty() => l.iter().map(|p| Pos2::from(*p) + o).collect(),
+            _ => vec![pos2(PAD, PAD) + o; 2],
+        }
+    }
+    /// Replace the arrow path (board coordinates) and re-fit the box.
+    pub(crate) fn set_path(&mut self, pts: &[Pos2]) {
         self.x = 0.;
         self.y = 0.;
-        self.lines = vec![vec![a.into(), b.into()]];
+        self.lines = vec![pts.iter().map(|p| (*p).into()).collect()];
         self.wrap();
     }
     /// PNG of a sketch sheet or ink drawing at 2x, matching what the board shows.
@@ -240,7 +294,9 @@ impl Item {
         let h = self.h - self.ink_origin().y;
         let mut pix = tiny_skia::Pixmap::new((self.w * 2.) as u32, (h * 2.) as u32)
             .ok_or("Invalid sketch size")?;
-        pix.fill(tiny_skia::Color::from_rgba8(255, 251, 236, 255));
+        // Linked and exported images stay on Paper whatever the board theme.
+        let [r, g, b, _] = LIGHT.sheet.to_array();
+        pix.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
         ink::raster(&mut pix, self, 2.);
         pix.encode_png().map_err(|e| e.to_string())
     }

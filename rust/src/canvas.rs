@@ -1,55 +1,18 @@
 //! The board: camera, cards and shapes, links, ink, selection, handles and pointer gestures.
 //!
 //! Frame order: history bookkeeping and shortcuts, camera (glide, wheel zoom, panning),
-//! the active gesture follows the pointer, then everything is painted and the widgets that
-//! can start new gestures are registered bottom to top: paper, items, handles, the tool
-//! surface, the style panel and finally the chrome.
+//! the active gesture follows the pointer, bound arrows settle on their items, then
+//! everything is painted and the widgets that can start new gestures are registered bottom to
+//! top: paper, items, handles, the tool surface, the toolbars, the style panel and finally the
+//! chrome. Every color comes from the active theme (`t()`), so Night paper renders natively.
 use super::*;
-use selection::{Gesture, PICK, SNAP};
+use selection::{min_size, Gesture, PICK, SNAP};
 use tools::*;
-
-const NOTE_PAPER: Color32 = Color32::from_rgb(255, 226, 139);
-/// Accent for alignment guides; warm vermilion stays distinct from the green selection.
-const GUIDE: Color32 = Color32::from_rgb(222, 86, 58);
 
 /// Paint a sketch's strokes into `r` (its drawing area) at zoom `z`.
 pub(crate) fn sketch(p: &Painter, item: &Item, r: Rect, z: f32) {
     let p = p.with_clip_rect(r.intersect(p.clip_rect()));
     ink::paint(&p, item, r.min, z, &[]);
-}
-pub(crate) fn connect(p: &Painter, a: Rect, b: Rect) {
-    let delta = b.center() - a.center();
-    let horizontal = delta.x.abs() > delta.y.abs();
-    let u = if horizontal {
-        vec2(delta.x.signum(), 0.)
-    } else {
-        vec2(0., delta.y.signum())
-    };
-    let s = a.center() + u * a.size() * 0.5;
-    let e = b.center() - u * b.size() * 0.5;
-    let d = u * (e.distance(s) * 0.42);
-    p.add(Shape::line(
-        (0..=40)
-            .map(|i| {
-                let t = i as f32 / 40.;
-                s + (e - s) * t * t * (3. - 2. * t) + d * 3. * t * (1. - t) * (1. - 2. * t)
-            })
-            .collect(),
-        (2., GREEN),
-    ));
-    p.circle_filled(s, 4., GREEN);
-    for n in [-1., 1.] {
-        p.line_segment([e, e - u * 10. + u.rot90() * n * 6.], (2., GREEN));
-    }
-}
-/// Smallest size an item can be resized to (board units).
-fn min_size(o: &Item) -> Vec2 {
-    match o.kind {
-        k if k < SKETCH => vec2(380., 204.),
-        RECT | ELLIPSE => vec2(12., 12.),
-        DRAWING => vec2(2. * PAD + 4., 2. * PAD + 4.),
-        _ => vec2(214., 150.),
-    }
 }
 /// Text field for a text label or a shape label being edited.
 fn edit_field(ui: &mut Ui, o: &mut Item, area: Rect, z: f32, focus: bool) -> Response {
@@ -73,8 +36,7 @@ fn edit_field(ui: &mut Ui, o: &mut Item, area: Rect, z: f32, focus: bool) -> Res
         let inner = match o.kind {
             ELLIPSE => area.shrink2(area.size() * 0.15),
             ARROW => {
-                let [a, b] = o.ends();
-                let mid = area.min + ((a + (b - a) * 0.5) - o.rect().min) * z;
+                let mid = area.min + (links::path_mid(&o.path()) - o.rect().min) * z;
                 Rect::from_center_size(mid, vec2(240. * z, 10.))
             }
             _ => area.shrink(10. * z),
@@ -86,7 +48,7 @@ fn edit_field(ui: &mut Ui, o: &mut Item, area: Rect, z: f32, focus: bool) -> Res
             .y;
         let row = Rect::from_center_size(inner.center(), vec2(inner.width().max(8.), h));
         if o.kind == ARROW {
-            ui.painter().rect_filled(row.expand2(vec2(6., 3.) * z), (6. * z) as u8, CARD);
+            ui.painter().rect_filled(row.expand2(vec2(6., 3.) * z), (6. * z) as u8, t().surface);
         }
         ui.put(
             row,
@@ -105,6 +67,17 @@ fn edit_field(ui: &mut Ui, o: &mut Item, area: Rect, z: f32, focus: bool) -> Res
     }
     res
 }
+/// Outline of an item's box (an ellipse for ellipses), used to highlight arrow targets.
+fn outline(p: &Painter, o: &Item, sr: Rect, stroke: Stroke, fill: Color32) {
+    if o.kind == ELLIPSE {
+        let r = sr.expand(5.);
+        p.add(Shape::ellipse_filled(r.center(), r.size() * 0.5, fill));
+        p.add(Shape::ellipse_stroke(r.center(), r.size() * 0.5, stroke));
+    } else {
+        let rad = if o.is_shape() { 8 } else { 18 };
+        p.rect(sr.expand(5.), rad, fill, stroke, StrokeKind::Middle);
+    }
+}
 impl App {
     pub(crate) fn find(&self, id: u64) -> &Item {
         self.data.items.iter().find(|v| v.id == id).unwrap()
@@ -121,6 +94,8 @@ impl App {
         self.end_edit();
         self.ed.erasing.clear();
         self.ed.guides.clear();
+        self.ed.bind_hint = None;
+        self.ed.label = None;
     }
     /// Finish editing a label: trim it, and drop a text label left empty.
     pub(crate) fn end_edit(&mut self) {
@@ -180,7 +155,7 @@ impl App {
             if let Some(sheet) = self.data.items.iter().rev().find(|v| v.kind == SKETCH) {
                 item.x = sheet.x + sheet.w + 72.;
                 for o in &mut self.data.items {
-                    if o.x >= item.x - 40. {
+                    if o.x >= item.x - 40. && !o.locked {
                         if o.kind == NOTE {
                             o.x = item.x - 308.;
                             o.y = 210.;
@@ -193,6 +168,7 @@ impl App {
         }
         self.data.items.push(item);
         self.ed.selected = vec![id];
+        self.ed.link = None;
         self.fit(ctx.screen_rect());
         self.dirty = true;
         self.dialog = None;
@@ -251,16 +227,27 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.02)));
         }
     }
-    /// Move the selection, starting from board position `from`.
+    /// Move the selection, starting from board position `from`. Locked items stay.
     fn begin_move(&mut self, from: Pos2) {
-        let start = self
+        let start: Vec<(u64, f32, f32)> = self
             .data
             .items
             .iter()
-            .filter(|o| self.ed.is(o.id))
+            .filter(|o| self.ed.is(o.id) && !o.locked)
             .map(|o| (o.id, o.x, o.y))
             .collect();
-        self.ed.gesture = Gesture::Move { from, start };
+        if start.is_empty() {
+            self.notice = "Locked · Shift+L unlocks".into();
+            return;
+        }
+        let binds = self
+            .data
+            .items
+            .iter()
+            .filter(|o| o.kind == ARROW && start.iter().any(|s| s.0 == o.id))
+            .map(|o| (o.id, o.binds))
+            .collect();
+        self.ed.gesture = Gesture::Move { from, start, binds };
     }
     /// Bring a card above the other cards without covering shapes drawn on top of it.
     fn raise(&mut self, id: u64) {
@@ -277,9 +264,17 @@ impl App {
             .max(i);
         self.data.items.insert(at, v);
     }
+    /// What an arrow end at `wp` would bind to: the binding and the hint to show.
+    fn bind_here(&self, wp: Pos2, skip: u64, precise: bool, z: f32) -> (Option<Bind>, Option<(u64, Option<Pos2>)>) {
+        let Some(o) = links::target(&self.data.items, wp, skip, 8. / z).and_then(|id| self.data.items.iter().find(|o| o.id == id)) else {
+            return (None, None);
+        };
+        let b = links::bind_at(o, wp, precise, 14. / z);
+        (Some(b), Some((o.id, b.precise.then(|| links::aim(o.rect(), &b)))))
+    }
     /// Follow the pointer with the active gesture and finish it when the button is released.
     fn drive(&mut self, ctx: &Context, wp: Pos2, z: f32, now: f64, seen: Rect) {
-        let (down, shift, ctrl) = ctx.input(|i| (i.pointer.primary_down(), i.modifiers.shift, i.modifiers.ctrl));
+        let (down, shift, ctrl, alt) = ctx.input(|i| (i.pointer.primary_down(), i.modifiers.shift, i.modifiers.ctrl, i.modifiers.alt));
         let mut g = std::mem::take(&mut self.ed.gesture);
         match &mut g {
             Gesture::Idle | Gesture::Pan => {}
@@ -293,7 +288,7 @@ impl App {
                 }
                 self.ed.selected = sel;
             }
-            Gesture::Move { from, start } => {
+            Gesture::Move { from, start, .. } => {
                 let mut d = wp - *from;
                 if shift {
                     if d.x.abs() > d.y.abs() {
@@ -324,11 +319,18 @@ impl App {
                     d += adj;
                     self.ed.guides = guides;
                 }
+                let moving = |id: u64| start.iter().any(|s| s.0 == id);
                 for (id, x, y) in start.iter() {
                     if let Some(o) = self.data.items.iter_mut().find(|o| o.id == *id) {
                         if o.x != x + d.x || o.y != y + d.y {
                             o.x = x + d.x;
                             o.y = y + d.y;
+                            // A dragged arrow lets go of the items that stay behind.
+                            for b in o.binds.iter_mut() {
+                                if b.is_some_and(|b| !moving(b.to)) {
+                                    *b = None;
+                                }
+                            }
                             self.dirty = true;
                         }
                     }
@@ -390,8 +392,26 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Gesture::Endpoint { id, end } => {
+            Gesture::GroupResize { handle, from, frame, orig } => {
+                let mut r = shapes::drag_handle(*frame, *handle, wp - *from, vec2(16., 16.), shift);
+                if self.ed.grid {
+                    let g = selection::to_grid;
+                    r = Rect::from_min_max(pos2(g(r.min.x), g(r.min.y)), pos2(g(r.max.x), g(r.max.y)));
+                    if r.width() < 1. || r.height() < 1. {
+                        r = *frame;
+                    }
+                }
+                for o0 in orig.iter() {
+                    if let Some(o) = self.data.items.iter_mut().find(|v| v.id == o0.id) {
+                        selection::scale_into(o, o0, *frame, r);
+                    }
+                }
+                self.dirty = true;
+            }
+            Gesture::Endpoint { id, end, .. } => {
+                let (bind, hint) = self.bind_here(wp, *id, alt, z);
                 let grid = self.ed.grid;
+                let boxes = links::boxes(&self.data.items);
                 if let Some(o) = self.data.items.iter_mut().find(|v| v.id == *id) {
                     let [a, b] = o.ends();
                     let other = if *end == 0 { b } else { a };
@@ -399,16 +419,20 @@ impl App {
                     if grid {
                         p = pos2(selection::to_grid(p.x), selection::to_grid(p.y));
                     }
-                    if shift {
+                    if shift && bind.is_none() {
                         p = angle_snap(other, p);
                     }
+                    o.binds[*end] = bind;
+                    links::tidy(&mut o.binds, *end);
                     if *end == 0 {
                         o.set_ends(p, b)
                     } else {
                         o.set_ends(a, p)
                     }
+                    links::reroute(o, &|i| boxes.get(&i).copied());
                     self.dirty = true;
                 }
+                self.ed.bind_hint = hint;
             }
             Gesture::Draw { sheet, pts, .. } => {
                 let local = match sheet {
@@ -431,10 +455,16 @@ impl App {
                 self.erase_along(*last, wp, z);
                 *last = wp;
             }
-            Gesture::Create { kind, from, to } => {
+            Gesture::Create { kind, from, to, binds } => {
                 let mut p = wp;
                 if self.ed.grid {
                     p = pos2(selection::to_grid(p.x), selection::to_grid(p.y));
+                }
+                if *kind == ARROW {
+                    let (bind, hint) = self.bind_here(wp, u64::MAX, alt, z);
+                    binds[1] = bind;
+                    links::tidy(binds, 1);
+                    self.ed.bind_hint = hint;
                 }
                 if shift {
                     p = if *kind == ARROW {
@@ -454,11 +484,20 @@ impl App {
         }
         if !matches!(g, Gesture::Idle) {
             self.ed.guides.clear();
+            self.ed.bind_hint = None;
         }
         match g {
             Gesture::Draw { sheet, pts, pen } => self.commit_stroke(sheet, pts, pen, wp, now),
             Gesture::Erase { .. } => self.apply_erase(),
-            Gesture::Create { kind, from, to } => self.create_shape(kind, from, to, z),
+            Gesture::Create { kind, from, to, binds } => self.create_shape(kind, from, to, z, binds),
+            Gesture::GroupResize { orig, .. } => {
+                // Free curved arrows settle back into a clean curve between their new ends.
+                for o0 in orig.iter().filter(|o| o.kind == ARROW && o.route == 1) {
+                    if let Some(o) = self.item_mut(o0.id) {
+                        links::reroute(o, &|_| None);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -487,7 +526,7 @@ impl App {
                 self.data
                     .items
                     .iter()
-                    .position(|o| o.id == id && o.kind == DRAWING && o.rect().expand(56.).intersects(b))
+                    .position(|o| o.id == id && o.kind == DRAWING && !o.locked && o.rect().expand(56.).intersects(b))
             });
         let id = if let Some(i) = merge {
             let o = &mut self.data.items[i];
@@ -512,7 +551,7 @@ impl App {
         let path = Rect::from_two_pos(a, b).expand(reach);
         let mut found = vec![];
         for o in &self.data.items {
-            if !o.rect().expand(30.).intersects(path) {
+            if o.locked || !o.rect().expand(30.).intersects(path) {
                 continue;
             }
             match o.kind {
@@ -570,13 +609,19 @@ impl App {
         self.ed.selected.retain(|id| !gone.contains(id));
         self.dirty = true;
     }
-    fn create_shape(&mut self, kind: usize, from: Pos2, to: Pos2, z: f32) {
+    fn create_shape(&mut self, kind: usize, from: Pos2, to: Pos2, z: f32, binds: [Option<Bind>; 2]) {
         let mut o = Item::new(self.data.next, kind, 0., 0., self.data.folder.clone());
         o.pen = self.ed.shape_pen;
         if kind == ARROW {
             o.fill = self.ed.arrow;
-            let to = if from.distance(to) * z < 8. { from + vec2(160., 0.) } else { to };
+            o.route = self.ed.route;
+            let short = from.distance(to) * z < 8.;
+            let to = if short { from + vec2(160., 0.) } else { to };
             o.set_ends(from, to);
+            // A click (no drag) on an item starts a free arrow from it.
+            o.binds = if short { [binds[0], None] } else { binds };
+            let boxes = links::boxes(&self.data.items);
+            links::reroute(&mut o, &|i| boxes.get(&i).copied());
         } else {
             o.fill = self.ed.fill;
             let r = Rect::from_two_pos(from, to);
@@ -592,6 +637,7 @@ impl App {
         }
         self.data.next += 1;
         self.ed.selected = vec![o.id];
+        self.ed.link = None;
         self.data.items.push(o);
         self.tool = SELECT;
         self.dirty = true;
@@ -606,6 +652,7 @@ impl App {
         o.y -= o.h / 2.;
         self.data.next += 1;
         self.ed.selected = vec![o.id];
+        self.ed.link = None;
         self.ed.editing = Some(o.id);
         self.ed.focus_edit = true;
         self.data.items.push(o);
@@ -614,6 +661,7 @@ impl App {
         self.dirty = true;
     }
     pub(crate) fn board(&mut self, ui: &mut Ui, r: Rect, ctx: &Context) {
+        let th = t();
         let p = ui.painter().clone();
         let view = self.viewport(r);
         let center = view.center() - vec2(0., 14.);
@@ -622,6 +670,7 @@ impl App {
         let dock = self.dock_rect(r);
         let now = ctx.input(|i| i.time);
         let shift = ctx.input(|i| i.modifiers.shift);
+        let alt = ctx.input(|i| i.modifiers.alt);
         let press = ctx.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
         let aa = 1. / ctx.pixels_per_point();
         let keys = self.board_keys(ctx);
@@ -637,7 +686,7 @@ impl App {
         };
 
         // Camera: glide, wheel zoom around the cursor, middle button and hand panning.
-        if self.ed.step(&mut self.pan, &mut self.z, now) {
+        if self.ed.step(&mut self.pan, &mut self.z, now, motion::reduced_motion(ctx)) {
             ctx.request_repaint();
         }
         let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
@@ -677,6 +726,14 @@ impl App {
         let seen = Rect::from_min_max(world(work.min), world(work.max));
         let wp = world(ctx.input(|i| i.pointer.interact_pos()).unwrap_or(pointer));
         self.drive(ctx, wp, z, now, seen);
+        // Bound arrows follow their items (moved here, by an agent, or by undo), and
+        // labels of removed links go with them.
+        if links::settle(&mut self.data.items) | links::prune_labels(&mut self.data.items, &self.data.links) {
+            self.dirty = true;
+        }
+        if self.ed.link.is_some_and(|l| !self.data.links.contains(&l)) {
+            self.ed.link = None;
+        }
 
         p.image(
             self.texture.id(),
@@ -685,7 +742,7 @@ impl App {
             Color32::WHITE,
         );
         let gap = 23. * z.max(0.65);
-        let dot = if self.ed.grid { t().dot.gamma_multiply(1.5) } else { t().dot };
+        let dot = if self.ed.grid { th.dot.gamma_multiply(1.5) } else { th.dot };
         for i in 0..=(r.width() / gap) as i32 {
             for j in 0..=(r.height() / gap) as i32 {
                 p.circle_filled(
@@ -704,14 +761,6 @@ impl App {
             .iter()
             .map(|o| (o.id, Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z)))
             .collect();
-        for &(a, b) in &self.data.links {
-            if let (Some(a), Some(b)) = (rects.get(&a), rects.get(&b)) {
-                connect(&p, *a, *b);
-            }
-        }
-        if let Some(src) = self.source.and_then(|id| rects.get(&id)) {
-            p.line_segment([src.center(), pointer], (1.7, GREEN));
-        }
 
         // What the pointer is over. A shape drawn on top of a card takes the pointer there.
         let live = work.contains(pointer) && !dock.contains(pointer);
@@ -723,7 +772,51 @@ impl App {
             .and_then(|h| self.data.items.iter().position(|o| o.id == h.id && o.is_shape()));
         let takeover = takes_surface(tool) && self.dialog.is_none();
 
-        // Paper: deselect, marquee, and the shapes without widgets of their own.
+        // Links, under the items. Labels sit on top of the items further down.
+        let pills: Vec<(Rect, (u64, u64), String, [Pos2; 4])> = self
+            .data
+            .links
+            .iter()
+            .filter_map(|&l| {
+                let (ra, rb) = (rects.get(&l.0)?, rects.get(&l.1)?);
+                let c = links::link_ctrl(*ra, *rb);
+                let s = links::label_of(&self.data.items, l)?;
+                let size = links::label_size(z);
+                let g = ctx.fonts(|f| f.layout_no_wrap(s.to_string(), FontId::proportional(size), th.ink));
+                let pill = Rect::from_center_size(links::bezier(&c, 0.5), g.size() + vec2(size * 1.3, size * 0.55));
+                Some((pill, l, s.to_string(), c))
+            })
+            .collect();
+        let pointing = tool == SELECT && !takeover && self.ed.idle() && live && self.dialog.is_none();
+        let link_hover = if pointing {
+            pills
+                .iter()
+                .rev()
+                .find(|(pill, ..)| pill.contains(pointer))
+                .map(|(_, l, ..)| *l)
+                .or_else(|| pick.is_none().then(|| links::link_hit(&self.data.links, &rects, pointer, links::LINK_PICK)).flatten())
+        } else {
+            None
+        };
+        self.ed.hover_link = link_hover;
+        for &(a, b) in &self.data.links {
+            if let (Some(ra), Some(rb)) = (rects.get(&a), rects.get(&b)) {
+                let c = links::link_ctrl(*ra, *rb);
+                if !work.intersects(Rect::from_points(&c).expand(12.)) {
+                    continue;
+                }
+                let hot = motion::fade(ctx, Id::new(("link-hot", a, b)), link_hover == Some((a, b)), 0.12);
+                links::paint_link(&p, &c, hot, self.ed.link == Some((a, b)));
+            }
+        }
+        if link_hover.is_some() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if let Some(src) = self.source.and_then(|id| rects.get(&id)) {
+            p.line_segment([src.center(), pointer], (1.7, th.accent));
+        }
+
+        // Paper: deselect, marquee, links, and the shapes without widgets of their own.
         let bg = ui.interact(work, Id::new("paper"), Sense::click_and_drag());
         if !takeover && tool == SELECT {
             if bg.drag_started_by(PointerButton::Primary) {
@@ -733,6 +826,7 @@ impl App {
                         if !self.ed.is(h.id) {
                             self.ed.select(h.id, shift);
                         }
+                        self.ed.link = None;
                         self.begin_move(from);
                     }
                     _ => {
@@ -741,31 +835,45 @@ impl App {
                             to: from,
                             base: if shift { self.ed.selected.clone() } else { vec![] },
                         };
+                        self.ed.link = None;
                     }
                 }
                 self.focus = None;
                 self.end_edit();
             }
             if bg.clicked() {
-                match selection::hit(&self.data.items, world(pointer), PICK / z) {
-                    Some(h) if shift => self.ed.toggle(h.id),
-                    Some(h) => self.ed.select(h.id, false),
-                    None if shift => {}
-                    None => self.ed.selected.clear(),
+                match (selection::hit(&self.data.items, world(pointer), PICK / z), link_hover) {
+                    (_, Some(l)) if pills.iter().any(|(pill, k, ..)| *k == l && pill.contains(pointer)) => self.choose_link_line(l),
+                    (Some(h), _) if shift => self.ed.toggle(h.id),
+                    (Some(h), _) => self.ed.select(h.id, false),
+                    (None, Some(l)) => self.choose_link_line(l),
+                    (None, None) if shift => {}
+                    (None, None) => self.ed.selected.clear(),
+                }
+                if link_hover.is_none() {
+                    self.ed.link = None;
                 }
                 self.focus = None;
                 self.source = None;
             }
             if bg.double_clicked() {
-                match selection::hit(&self.data.items, world(pointer), PICK / z) {
-                    Some(h) => {
+                match (selection::hit(&self.data.items, world(pointer), PICK / z), link_hover) {
+                    (_, Some(l)) if pills.iter().any(|(pill, k, ..)| *k == l && pill.contains(pointer)) => {
+                        self.choose_link_line(l);
+                        self.edit_label();
+                    }
+                    (Some(h), _) => {
                         if self.data.items.iter().any(|o| o.id == h.id && o.is_shape() && o.kind != DRAWING) {
                             self.ed.selected = vec![h.id];
                             self.ed.editing = Some(h.id);
                             self.ed.focus_edit = true;
                         }
                     }
-                    None => self.create_text(ctx, world(pointer)),
+                    (None, Some(l)) => {
+                        self.choose_link_line(l);
+                        self.edit_label();
+                    }
+                    (None, None) => self.create_text(ctx, world(pointer)),
                 }
             }
         } else if bg.clicked() {
@@ -785,6 +893,14 @@ impl App {
         let focus_edit = editing.is_some() && std::mem::take(&mut self.ed.focus_edit);
         let erasing = self.ed.erasing.clone();
         let cp = p.with_clip_rect(work);
+        // A hovered or selected arrow glows underneath itself, so the glow never covers its label.
+        let glow_selected = match self.ed.selected[..] {
+            [id] => Some(id),
+            _ => None,
+        };
+        let glow_hover = pick
+            .filter(|h| tool == SELECT && self.ed.idle() && !takeover && !self.ed.is(h.id))
+            .map(|h| h.id);
         for (index, o) in self.data.items.iter_mut().enumerate() {
             let id = o.id;
             let area = rects[&id];
@@ -800,6 +916,15 @@ impl App {
                     }
                 }
                 let area = Rect::from_min_size(area.min, vec2(o.w, o.h) * z);
+                let glow = if glow_selected == Some(id) {
+                    Some(0.18)
+                } else {
+                    (glow_hover == Some(id)).then_some(0.16)
+                };
+                if let Some(a) = glow.filter(|_| o.kind == ARROW) {
+                    let pts: Vec<Pos2> = o.path().into_iter().map(|q| area.min + (q - o.rect().min) * z).collect();
+                    cp.add(Shape::line(pts, Stroke::new(shapes::outline_width(o.pen) * z + 6., fade(th.accent, a))));
+                }
                 if o.kind == DRAWING {
                     let idx: Vec<usize> = erasing.iter().filter(|e| e.0 == id).map(|e| e.1).collect();
                     ink::paint(&cp, o, area.min, z, &idx);
@@ -818,7 +943,7 @@ impl App {
                         .interact(area.intersect(work), Id::new(("link", id)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
                     if choice.hovered() {
-                        cp.rect_stroke(area.expand(4.), 6, (2., GREEN), StrokeKind::Outside);
+                        cp.rect_stroke(area.expand(4.), 6, (2., th.accent), StrokeKind::Outside);
                     }
                     if choice.clicked() {
                         link = Some(id)
@@ -833,15 +958,20 @@ impl App {
             let focus = self.focus == Some(id);
             // The pointer is over a shape drawn above this card: leave the pointer to it.
             let shadowed = over.is_some_and(|s| s > index) && area.contains(pointer);
+            let fill = match o.kind {
+                NOTE => th.note,
+                SKETCH => th.sheet,
+                _ => th.surface,
+            };
             surface(
                 &cp,
                 area,
                 (14. * z) as u8,
-                if note { NOTE_PAPER } else { CARD },
+                fill,
                 if self.source == Some(id) || (focus && term) {
-                    GREEN
+                    th.accent
                 } else {
-                    LINE
+                    th.line
                 },
             );
             if term {
@@ -853,7 +983,7 @@ impl App {
                         sw: 11,
                         se: 11,
                     },
-                    terminal::DARK,
+                    th.terminal,
                 );
             }
             let active = pick.is_some_and(|h| h.id == id) && live;
@@ -864,7 +994,7 @@ impl App {
                         Id::new(("drag", id)),
                         Sense::click_and_drag(),
                     )
-                    .on_hover_cursor(CursorIcon::Grab);
+                    .on_hover_cursor(if o.locked { CursorIcon::Default } else { CursorIcon::Grab });
                 if top.drag_started_by(PointerButton::Primary) {
                     grab = Some(id);
                 }
@@ -876,14 +1006,13 @@ impl App {
                 // Provider, role, live status, handoffs and canvas access (agents feature).
                 crew::header(ui, &cp, o, head, z, self.terms.get_mut(&id), &mut self.crew, &mut self.notice, tool != LINK, 40. * z);
             } else {
-                icon(&cp, head.left_center() + vec2(21. * z, 0.), model::glyph(o.kind), 17. * z, INK,
-                );
+                icon(&cp, head.left_center() + vec2(21. * z, 0.), model::glyph(o.kind), 17. * z, th.ink);
                 text(
                     &cp,
                     head.left_center() + vec2(39. * z, 0.),
                     &short(o.name(), 12),
                     15. * z,
-                    INK,
+                    th.ink,
                     true,
                 );
             }
@@ -891,22 +1020,22 @@ impl App {
                 if let Some(img) = self.lib.images.get(&id) {
                     fit_image(&cp, img, body.shrink(5. * z))
                 } else {
-                    text(&cp, body.center(), "Unavailable", 12., SOFT, false);
+                    text(&cp, body.center(), "Unavailable", 12., th.muted, false);
                 }
             }
             if o.kind == SKETCH {
-                cp.line_segment([head.left_bottom(), head.right_bottom()], (1., LINE));
+                cp.line_segment([head.left_bottom(), head.right_bottom()], (1., th.line_soft));
                 let idx: Vec<usize> = erasing.iter().filter(|e| e.0 == id).map(|e| e.1).collect();
                 ink::paint(&cp.with_clip_rect(body.intersect(work)), o, body.min, z, &idx);
                 if o.lines.is_empty() {
                     let at = body.center();
-                    icon(&cp, at - vec2(0., 25. * z), "pencil", 22. * z, SOFT);
+                    icon(&cp, at - vec2(0., 25. * z), "pencil", 22. * z, th.muted);
                     cp.text(
                         at + vec2(0., 10. * z),
                         Align2::CENTER_CENTER,
                         "Draw your prototype here",
                         FontId::proportional(15. * z),
-                        SOFT,
+                        th.muted,
                     );
                 }
             }
@@ -916,7 +1045,7 @@ impl App {
                         .interact(area.intersect(work), Id::new(("link", id)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
                     if choice.hovered() {
-                        cp.rect_stroke(area, 12, (2., GREEN), StrokeKind::Inside);
+                        cp.rect_stroke(area, 12, (2., th.accent), StrokeKind::Inside);
                     }
                     if choice.clicked() {
                         link = Some(id)
@@ -929,17 +1058,17 @@ impl App {
                     let g = cp.layout(
                         o.body.clone(),
                         FontId::proportional(15. * z),
-                        INK,
+                        th.ink,
                         body.width() - 24. * z,
                     );
-                    cp.galley(body.min + vec2(12., 12.) * z, g, INK);
+                    cp.galley(body.min + vec2(12., 12.) * z, g, th.ink);
                 }
                 continue;
             }
             if o.kind == IMAGE {
                 let photo = ui
                     .interact(body.intersect(work), Id::new(("photo", id)), Sense::click_and_drag())
-                    .on_hover_cursor(CursorIcon::Grab);
+                    .on_hover_cursor(if o.locked { CursorIcon::Default } else { CursorIcon::Grab });
                 if photo.drag_started_by(PointerButton::Primary) {
                     grab = Some(id);
                 }
@@ -952,7 +1081,7 @@ impl App {
                     TextEdit::multiline(&mut o.body)
                         .font(FontId::proportional(15. * z))
                         .frame(false)
-                        .text_color(INK)
+                        .text_color(th.ink)
                         .hint_text("Write a note…"),
                 );
                 if edit.changed() {
@@ -960,6 +1089,7 @@ impl App {
                 }
                 if edit.gained_focus() {
                     self.ed.selected = vec![id];
+                    self.ed.link = None;
                 }
                 if edit.has_focus() {
                     self.focus = None;
@@ -1014,13 +1144,16 @@ impl App {
                 self.notice.clear();
                 self.dialog = Some(Dialog::Close(id));
             }
+            if o.locked {
+                continue;
+            }
             let corner = Rect::from_min_size(area.max - vec2(25., 25.), vec2(25., 25.));
             icon(
                 &cp,
                 corner.center(),
                 "move-diagonal-2",
                 13.,
-                if term { LINE } else { SOFT },
+                if term { th.line } else { th.muted },
             );
             let resize = ui
                 .interact(corner, Id::new(("resize", id)), Sense::drag())
@@ -1046,6 +1179,7 @@ impl App {
             } else {
                 self.ed.select(id, false);
             }
+            self.ed.link = None;
             self.focus = Some(id);
             raise = Some(id);
         }
@@ -1053,6 +1187,7 @@ impl App {
             if !self.ed.is(id) {
                 self.ed.select(id, shift);
             }
+            self.ed.link = None;
             self.focus = Some(id);
             raise = Some(id);
             self.begin_move(world(press));
@@ -1088,31 +1223,39 @@ impl App {
             self.restart(id, ctx);
         }
 
-        // Selection handles sit above every item.
-        if tool == SELECT && !takeover && matches!(self.ed.gesture, Gesture::Idle | Gesture::Resize { .. } | Gesture::Endpoint { .. }) {
+        // Selection handles sit above every item: endpoints for one arrow, eight handles for
+        // one box or for the frame of a multi-selection. Locked items have none.
+        let frame_of = |o: &Item| Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z).expand(if o.is_shape() { 4. } else { 5. });
+        let group = self
+            .data
+            .items
+            .iter()
+            .filter(|o| self.ed.is(o.id))
+            .fold(Rect::NOTHING, |g, o| g.union(frame_of(o)))
+            .expand(5.);
+        let handles = tool == SELECT && !takeover && matches!(self.ed.gesture, Gesture::Idle | Gesture::Resize { .. } | Gesture::Endpoint { .. } | Gesture::GroupResize { .. });
+        if handles {
+            let mut start = None;
             if let [id] = self.ed.selected[..] {
-                if let Some(o) = self.data.items.iter().find(|o| o.id == id) {
-                    let sr = Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z);
-                    let mut start = None;
+                if let Some(o) = self.data.items.iter().find(|o| o.id == id && !o.locked) {
                     if o.kind == ARROW {
                         for (end, at) in o.ends().into_iter().enumerate() {
                             let c = screen(at);
                             let h = ui
                                 .interact(Rect::from_center_size(c, vec2(16., 16.)), Id::new(("end", end)), Sense::drag())
                                 .on_hover_cursor(CursorIcon::Grab);
-                            let hot = ctx.animate_bool_with_time(h.id.with("hot"), h.hovered() || h.dragged(), 0.1);
-                            p.circle(c, 5.5 + hot * 1.5, CARD, Stroke::new(1.5_f32, GREEN));
+                            let hot = motion::fade(ctx, h.id.with("hot"), h.hovered() || h.dragged(), 0.1);
+                            shapes::paint_end(&p, c, hot, o.binds[end].is_some());
                             if h.drag_started_by(PointerButton::Primary) {
-                                start = Some(Gesture::Endpoint { id, end });
+                                start = Some(Gesture::Endpoint { id, end, orig: o.clone() });
                             }
                         }
                     } else if o.kind != TEXT {
-                        let frame = sr.expand(if o.is_shape() { 4. } else { 5. });
-                        for (k, c) in shapes::handles(frame).into_iter().enumerate() {
+                        for (k, c) in shapes::handles(frame_of(o)).into_iter().enumerate() {
                             let h = ui
                                 .interact(Rect::from_center_size(c, vec2(14., 14.)), Id::new(("handle", k)), Sense::drag())
                                 .on_hover_cursor(shapes::handle_cursor(k));
-                            let hot = ctx.animate_bool_with_time(h.id.with("hot"), h.hovered() || h.dragged(), 0.1);
+                            let hot = motion::fade(ctx, h.id.with("hot"), h.hovered() || h.dragged(), 0.1);
                             shapes::paint_handle(&p, c, hot);
                             if h.drag_started_by(PointerButton::Primary) {
                                 start = Some(Gesture::Resize {
@@ -1124,11 +1267,28 @@ impl App {
                             }
                         }
                     }
-                    if let Some(g) = start {
-                        self.ed.gesture = g;
-                        self.focus = None;
+                }
+            } else if self.ed.selected.len() > 1 && group.is_positive() {
+                let orig: Vec<Item> = self.data.items.iter().filter(|o| self.ed.is(o.id) && !o.locked).cloned().collect();
+                if !orig.is_empty() {
+                    for (k, c) in shapes::handles(group).into_iter().enumerate() {
+                        let h = ui
+                            .interact(Rect::from_center_size(c, vec2(14., 14.)), Id::new(("group-handle", k)), Sense::drag())
+                            .on_hover_cursor(shapes::handle_cursor(k));
+                        let hot = motion::fade(ctx, h.id.with("hot"), h.hovered() || h.dragged(), 0.1);
+                        shapes::paint_handle(&p, c, hot);
+                        if h.drag_started_by(PointerButton::Primary) {
+                            // Board-space frame matching the drawn one, so handles track the pointer.
+                            let frame = Rect::from_min_max(world(group.min), world(group.max));
+                            start = Some(Gesture::GroupResize { handle: k, from: world(press), frame, orig: orig.clone() });
+                        }
                     }
                 }
+            }
+            if let Some(g) = start {
+                self.ed.gesture = g;
+                self.ed.link = None;
+                self.focus = None;
             }
         }
 
@@ -1167,12 +1327,13 @@ impl App {
                     HAND => self.ed.gesture = Gesture::Pan,
                     t => {
                         if let Some(kind) = shape_kind(t) {
-                            let from = if self.ed.grid {
+                            let (b0, _) = if kind == ARROW { self.bind_here(from, u64::MAX, alt, z) } else { (None, None) };
+                            let from = if self.ed.grid && b0.is_none() {
                                 pos2(selection::to_grid(from.x), selection::to_grid(from.y))
                             } else {
                                 from
                             };
-                            self.ed.gesture = Gesture::Create { kind, from, to: from };
+                            self.ed.gesture = Gesture::Create { kind, from, to: from, binds: [b0, None] };
                         }
                     }
                 }
@@ -1202,52 +1363,53 @@ impl App {
         self.ed.hover = hover.map(|o| o.id);
         if let Some(o) = hover {
             let sr = Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z);
-            let soft = GREEN.gamma_multiply(0.45);
-            if o.kind == ARROW {
-                let [a, b] = o.ends();
-                fp.line_segment([screen(a), screen(b)], Stroke::new(shapes::outline_width(o.pen) * z + 6., GREEN.gamma_multiply(0.16)));
-            } else {
-                fp.rect_stroke(sr.expand(4.), 6, Stroke::new(1.5_f32, soft), StrokeKind::Middle);
+            // Arrows glow under themselves (item loop above).
+            if o.kind != ARROW {
+                fp.rect_stroke(sr.expand(4.), 6, Stroke::new(1.5_f32, fade(th.accent, 0.45)), StrokeKind::Middle);
             }
-            if pick.is_some_and(|h| !h.soft) {
+            if pick.is_some_and(|h| !h.soft) && !o.locked {
                 ctx.set_cursor_icon(CursorIcon::Grab);
             }
         }
         let chosen: Vec<&Item> = self.data.items.iter().filter(|o| self.ed.is(o.id)).collect();
         let many = chosen.len() > 1;
-        let mut group = Rect::NOTHING;
         for o in &chosen {
-            let sr = Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z);
-            let frame = sr.expand(if o.is_shape() { 4. } else { 5. });
-            group = group.union(frame);
+            let frame = frame_of(o);
             if o.kind == ARROW && !many {
-                let [a, b] = o.ends();
-                fp.line_segment([screen(a), screen(b)], Stroke::new(shapes::outline_width(o.pen) * z + 6., GREEN.gamma_multiply(0.18)));
                 continue;
             }
             let rad = if o.is_shape() { 4 } else { (16. * z).clamp(4., 30.) as u8 };
-            fp.rect_stroke(frame, rad, Stroke::new(if many { 1.2_f32 } else { 1.6 }, GREEN), StrokeKind::Middle);
+            // In a group the dashed frame leads; each item keeps a quieter outline.
+            let stroke = if many { Stroke::new(1.0_f32, fade(th.accent, 0.55)) } else { Stroke::new(1.6_f32, th.accent) };
+            fp.rect_stroke(frame, rad, stroke, StrokeKind::Middle);
         }
         if many && group.is_positive() {
-            let g = group.expand(5.);
             for side in [
-                [g.left_top(), g.right_top()],
-                [g.right_top(), g.right_bottom()],
-                [g.right_bottom(), g.left_bottom()],
-                [g.left_bottom(), g.left_top()],
+                [group.left_top(), group.right_top()],
+                [group.right_top(), group.right_bottom()],
+                [group.right_bottom(), group.left_bottom()],
+                [group.left_bottom(), group.left_top()],
             ] {
-                fp.extend(Shape::dashed_line(&side, Stroke::new(1.0_f32, GREEN.gamma_multiply(0.7)), 5., 4.));
+                fp.extend(Shape::dashed_line(&side, Stroke::new(1.0_f32, fade(th.accent, 0.7)), 5., 4.));
             }
-            let tag = format!("{} selected", chosen.len());
-            let at = g.left_top() - vec2(0., 13.);
-            let width = 12. + 7. * tag.len() as f32;
-            fp.rect_filled(Rect::from_min_size(at - vec2(0., 9.), vec2(width, 18.)), 9, GREEN);
-            fp.text(at + vec2(width / 2., 0.), Align2::CENTER_CENTER, tag, FontId::proportional(11.5), CARD);
+        }
+        // Locked items show a lock at their corner; clicking it unlocks.
+        let locked: Vec<(u64, Rect)> = chosen.iter().filter(|o| o.locked).map(|o| (o.id, frame_of(o))).collect();
+        if let Some(hint) = self.ed.bind_hint.and_then(|(id, at)| self.data.items.iter().find(|o| o.id == id).map(|o| (o, at))) {
+            // The item an arrow end will attach to; precise ends show their exact spot.
+            let (o, at) = hint;
+            let sr = Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z);
+            outline(&fp, o, sr, Stroke::new(2.0_f32, th.accent), fade(th.accent, 0.06));
+            if let Some(a) = at {
+                let c = screen(a);
+                fp.circle(c, 5., th.surface, Stroke::new(2.0_f32, th.accent));
+                fp.circle_filled(c, 2., th.accent);
+            }
         }
         match &self.ed.gesture {
             Gesture::Marquee { from, to, .. } => {
                 let m = Rect::from_two_pos(screen(*from), screen(*to));
-                fp.rect(m, 3, GREEN.gamma_multiply(0.07), Stroke::new(1.0_f32, GREEN.gamma_multiply(0.75)), StrokeKind::Middle);
+                fp.rect(m, 3, fade(th.accent, 0.07), Stroke::new(1.0_f32, fade(th.accent, 0.75)), StrokeKind::Middle);
             }
             Gesture::Draw { sheet, pts, pen } => {
                 let (at, clip) = match sheet.and_then(|id| self.data.items.iter().find(|o| o.id == id)) {
@@ -1270,12 +1432,16 @@ impl App {
                 ink::stroke(&mut m, &live, *pen, at, z, aa, false);
                 p.with_clip_rect(clip).add(Shape::mesh(m));
             }
-            Gesture::Create { kind, from, to } => {
+            Gesture::Create { kind, from, to, binds } => {
                 let mut o = Item::new(0, *kind, 0., 0., String::new());
                 o.pen = self.ed.shape_pen;
                 if *kind == ARROW {
                     o.fill = self.ed.arrow;
+                    o.route = self.ed.route;
                     o.set_ends(*from, *to);
+                    o.binds = *binds;
+                    let boxes = links::boxes(&self.data.items);
+                    links::reroute(&mut o, &|i| boxes.get(&i).copied());
                 } else {
                     o.fill = self.ed.fill;
                     let b = Rect::from_two_pos(*from, *to);
@@ -1288,10 +1454,10 @@ impl App {
         }
         for g in &self.ed.guides {
             let (a, b) = (screen(g[0]), screen(g[1]));
-            fp.line_segment([a, b], Stroke::new(1.0_f32, GUIDE));
+            fp.line_segment([a, b], Stroke::new(1.0_f32, th.danger));
             for c in [a, b] {
                 for d in [vec2(3., 3.), vec2(3., -3.)] {
-                    fp.line_segment([c - d, c + d], Stroke::new(1.0_f32, GUIDE));
+                    fp.line_segment([c - d, c + d], Stroke::new(1.0_f32, th.danger));
                 }
             }
         }
@@ -1302,17 +1468,108 @@ impl App {
         if self.ed.trail.len() > 1 {
             for w in self.ed.trail.windows(2) {
                 let fade = 1. - ((now - w[1].1) / 0.22) as f32;
-                fp.line_segment([w[0].0, w[1].0], Stroke::new(5. * fade + 1., SOFT.gamma_multiply(0.35 * fade)));
+                fp.line_segment([w[0].0, w[1].0], Stroke::new(5. * fade + 1., th.muted.gamma_multiply(0.35 * fade)));
             }
             ctx.request_repaint();
         }
         if tool == ERASER && live && !self.ed.middle {
-            fp.circle(pointer, 7., CARD.gamma_multiply(0.6), Stroke::new(1.3_f32, SOFT));
+            fp.circle(pointer, 7., fade(th.surface, 0.6), Stroke::new(1.3_f32, th.muted));
         }
         let kinds: HashMap<u64, usize> = self.data.items.iter().map(|o| (o.id, o.kind)).collect();
         flow::overlay(&cp, &mut self.crew, &rects, &kinds, z, ctx.input(|i| i.time));
+
+        // Link labels sit above the items; the one being edited becomes a field.
+        let editing_label = self.ed.label.as_ref().map(|l| l.0);
+        for (pill, l, s, _) in &pills {
+            if editing_label != Some(*l) && work.intersects(*pill) {
+                links::paint_label(&fp, pill.center(), s, z, self.ed.link == Some(*l) || link_hover == Some(*l));
+            }
+        }
+        self.label_field(ui, &rects, z, work);
+        for (id, frame) in locked {
+            // Tucked inside the frame's corner, clear of the group handles.
+            let c = frame.right_top() + vec2(-12., 12.);
+            if !work.contains(c) {
+                continue;
+            }
+            if Btn::icon("lock")
+                .tone(theme::Tone::Soft)
+                .tip("Locked")
+                .hint("Click to unlock")
+                .key("Shift+L")
+                .radius(10)
+                .sizes(11., 12.)
+                .id(("unlock", id))
+                .show(ui, Rect::from_center_size(c, vec2(20., 20.)))
+                .clicked()
+            {
+                if let Some(o) = self.item_mut(id) {
+                    o.locked = false;
+                    self.dirty = true;
+                    self.notice = "Unlocked".into();
+                }
+            }
+        }
+        if many {
+            self.selection_toolbar(ui, group, work, ctx);
+        }
+        if let Some(c) = self.ed.link.and_then(|(a, b)| Some(links::link_ctrl(*rects.get(&a)?, *rects.get(&b)?))) {
+            self.link_toolbar(ui, links::bezier(&c, 0.5), work, ctx);
+        }
         self.style_panel(ui, r, ctx);
         self.chrome(ui, r, ctx);
+    }
+    /// Select a Folio link (clears the item selection).
+    fn choose_link_line(&mut self, l: (u64, u64)) {
+        self.ed.selected.clear();
+        self.ed.link = Some(l);
+        self.ed.label = None;
+        self.end_edit();
+    }
+    /// The link label editor: Enter or a click elsewhere keeps the text, Escape cancels.
+    fn label_field(&mut self, ui: &mut Ui, rects: &HashMap<u64, Rect>, z: f32, work: Rect) {
+        let Some((l, mut text, focus)) = self.ed.label.take() else { return };
+        let (Some(ra), Some(rb)) = (rects.get(&l.0), rects.get(&l.1)) else { return };
+        let th = t();
+        let at = links::bezier(&links::link_ctrl(*ra, *rb), 0.5);
+        if !work.contains(at) {
+            // Scrolled out of view: keep editing; the field comes back with the link.
+            self.ed.label = Some((l, text, focus));
+            return;
+        }
+        let size = links::label_size(z);
+        let font = FontId::proportional(size);
+        let shown = if text.is_empty() { "Label" } else { &text };
+        let w = ui.fonts(|f| f.layout_no_wrap(shown.to_string(), font.clone(), th.ink).size().x) + size * 2.;
+        let pill = Rect::from_center_size(at, vec2(w.max(90.), size * 1.9));
+        ui.painter().rect(pill, 255, th.surface, Stroke::new(1.6_f32, th.accent), StrokeKind::Middle);
+        let id = Id::new("link-label-edit");
+        let res = ui.put(
+            pill.shrink2(vec2(size * 0.6, 0.)),
+            TextEdit::singleline(&mut text)
+                .id(id)
+                .font(font)
+                .text_color(th.ink)
+                .hint_text("Label")
+                .frame(false)
+                .margin(Margin::ZERO)
+                .horizontal_align(Align::Center)
+                .vertical_align(Align::Center),
+        );
+        if focus {
+            res.request_focus();
+        }
+        let cancel = ui.input(|i| i.key_pressed(Key::Escape));
+        if cancel {
+            return;
+        }
+        if res.lost_focus() || (!focus && !res.has_focus()) {
+            if links::set_label(&mut self.data.items, l, &text) {
+                self.dirty = true;
+            }
+            return;
+        }
+        self.ed.label = Some((l, text, false));
     }
 }
 /// Snap `p` so the segment from `a` points at a multiple of 15 degrees.

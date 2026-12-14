@@ -772,6 +772,16 @@ pub(crate) fn remap_legacy(ctx: &Context) {
                                 return;
                             }
                         }
+                        // Meshes (ink) are shared with caches: copy one only when it uses a key.
+                        if let Shape::Mesh(m) = &cs.shape {
+                            let mut last = Color32::TRANSPARENT;
+                            if !m.vertices.iter().any(|v| v.color != last && {
+                                last = v.color;
+                                is_key(last)
+                            }) {
+                                return;
+                            }
+                        }
                         eframe::egui::epaint::shape_transform::adjust_colors(&mut cs.shape, night_color)
                     });
                 }

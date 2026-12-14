@@ -23,18 +23,28 @@ pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 fn fill_color(o: &Item) -> Option<Color32> {
+    let th = t();
     let c = ink::ink(o.pen);
     match o.fill {
-        // Tints come from the brighter highlighter hue, so they read as pastel, not grey.
-        1 => Some(mix(CARD, ink::light(o.pen), 0.3)),
-        2 => Some(mix(c, CARD, 0.08)),
+        // Tints come from the brighter highlighter hue, so they read as pastel on Paper and
+        // as a deep wash on Night paper.
+        1 => Some(mix(th.surface, ink::light(o.pen), if th.dark { 0.22 } else { 0.3 })),
+        2 => Some(mix(c, th.surface, if th.dark { 0.14 } else { 0.08 })),
         _ => None,
     }
 }
-/// Color of text drawn inside a shape (light on solid fills).
+/// Color of text drawn inside a shape: paper-colored on solid fills, the ink elsewhere
+/// (softened toward the theme ink on Night paper so labels stay legible on washes).
 pub(crate) fn label_color(o: &Item) -> Color32 {
+    let th = t();
     if o.fill == 2 && o.kind != ARROW && o.kind != TEXT {
-        CARD
+        if th.dark {
+            th.paper
+        } else {
+            th.surface
+        }
+    } else if th.dark && o.kind != TEXT {
+        mix(ink::ink(o.pen), th.ink, 0.45)
     } else {
         ink::ink(o.pen)
     }
@@ -45,7 +55,7 @@ fn font(o: &Item, z: f32) -> FontId {
 /// Size of a text label in board units, used to auto-fit its box.
 pub(crate) fn text_box(ctx: &Context, o: &Item) -> Vec2 {
     let shown = if o.body.is_empty() { "M" } else { &o.body };
-    let g = ctx.fonts(|f| f.layout_no_wrap(shown.to_string(), font(o, 1.), INK));
+    let g = ctx.fonts(|f| f.layout_no_wrap(shown.to_string(), font(o, 1.), t().ink));
     vec2(g.size().x.max(text_size(o) * 0.6) + 12., g.size().y + 8.)
 }
 /// Paint a shape into screen rect `r` at zoom `z`. `fade` previews erasing; `editing`
@@ -74,9 +84,8 @@ pub(crate) fn paint(p: &Painter, o: &Item, r: Rect, z: f32, fade: bool, editing:
             p.add(Shape::ellipse_stroke(r.center(), radius, Stroke::new(w, col)));
         }
         ARROW => {
-            let [a, b] = o.ends();
-            let at = |q: Pos2| r.min + (q - o.rect().min) * z;
-            arrow(p, at(a), at(b), w, col, o.fill);
+            let pts: Vec<Pos2> = o.path().into_iter().map(|q| r.min + (q - o.rect().min) * z).collect();
+            arrow(p, &pts, w, col, o.fill);
         }
         _ => {}
     }
@@ -100,30 +109,35 @@ pub(crate) fn paint(p: &Painter, o: &Item, r: Rect, z: f32, fade: bool, editing:
             p.with_clip_rect(r.intersect(p.clip_rect())).galley(at, g, tc);
         }
         ARROW => {
-            let [a, b] = o.ends();
-            let mid = r.min + ((a + (b - a) * 0.5) - o.rect().min) * z;
+            let mid = r.min + (links::path_mid(&o.path()) - o.rect().min) * z;
             let g = p.layout(o.body.clone(), font(o, z), tc, 240. * z);
             let chip = Rect::from_center_size(mid, g.size() + vec2(12., 6.) * z);
-            p.rect_filled(chip, (6. * z).min(255.) as u8, CARD);
+            p.rect_filled(chip, (6. * z).min(255.) as u8, t().surface);
             p.galley(chip.center() - g.size() * 0.5, g, tc);
         }
         _ => {}
     }
 }
-/// Straight arrow with round caps and open chevron heads. `mode`: 0 end head, 1 none, 2 both.
-pub(crate) fn arrow(p: &Painter, a: Pos2, b: Pos2, w: f32, col: Color32, mode: u8) {
-    let len = a.distance(b);
+/// Arrow along a path (two points when straight) with round caps and open chevron heads.
+/// `mode`: 0 head at the end, 1 none, 2 both ends.
+pub(crate) fn arrow(p: &Painter, pts: &[Pos2], w: f32, col: Color32, mode: u8) {
+    let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { return };
+    let len: f32 = pts.windows(2).map(|s| s[0].distance(s[1])).sum();
     let stroke = Stroke::new(w, col);
-    p.line_segment([a, b], stroke);
+    if pts.len() == 2 {
+        p.line_segment([a, b], stroke);
+    } else {
+        p.add(Shape::line(pts.to_vec(), stroke));
+    }
     p.circle_filled(a, w * 0.5, col);
     p.circle_filled(b, w * 0.5, col);
     if mode == 1 || len < 1. {
         return;
     }
     let head = (9. + w * 2.6).min(len * 0.45);
-    let mut tips = vec![(b, (b - a) / len)];
+    let mut tips = vec![(b, links::arrival(pts, true, head))];
     if mode == 2 {
-        tips.push((a, (a - b) / len));
+        tips.push((a, links::arrival(pts, false, head)));
     }
     for (tip, d) in tips {
         for side in [-1., 1.] {
@@ -192,14 +206,27 @@ pub(crate) fn drag_handle(orig: Rect, h: usize, d: Vec2, min: Vec2, keep: bool) 
 }
 /// One selection handle: a small paper square with an accent edge.
 pub(crate) fn paint_handle(p: &Painter, c: Pos2, hot: f32) {
+    let th = t();
     let r = Rect::from_center_size(c, vec2(9., 9.) + Vec2::splat(hot * 2.));
     p.rect(
         r,
         2,
-        mix(CARD, GREEN, hot * 0.35),
-        Stroke::new(1.5_f32, GREEN),
+        mix(th.surface, th.accent, hot * 0.35),
+        Stroke::new(1.5_f32, th.accent),
         StrokeKind::Middle,
     );
+}
+/// Arrow end handle. Bound ends are filled with the accent so attachment reads at a glance.
+pub(crate) fn paint_end(p: &Painter, c: Pos2, hot: f32, bound: bool) {
+    let th = t();
+    // Small enough to leave the arrowhead readable; the hit target is larger (canvas.rs).
+    let r = 4.5 + hot * 1.5;
+    if bound {
+        p.circle(c, r, th.accent, Stroke::new(1.5_f32, th.surface));
+        p.circle_stroke(c, r + 1.25, Stroke::new(1.0_f32, fade(th.accent, 0.5)));
+    } else {
+        p.circle(c, r, mix(th.surface, th.accent, hot * 0.3), Stroke::new(1.5_f32, th.accent));
+    }
 }
 
 #[cfg(test)]
