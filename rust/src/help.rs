@@ -73,10 +73,18 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Shortcuts", "? / F1"),
         ],
     ),
+    (
+        "Arrange",
+        &[
+            ("Align left / right", "Alt+A / Alt+D"),
+            ("Top / bottom", "Alt+W / Alt+S"),
+            ("Distribute", "Alt+Shift+H"),
+        ],
+    ),
     ("Mouse", &[("Zoom", "Scroll"), ("Pan", "Space+Drag")]),
 ];
 /// Sections shown in each of the three columns.
-const COLUMNS: [&[usize]; 3] = [&[0, 1], &[2, 3], &[4, 5]];
+const COLUMNS: [&[usize]; 3] = [&[0, 1], &[2, 3], &[4, 5, 6]];
 const HEAD: f32 = 28.;
 const GAP: f32 = 12.;
 
@@ -328,6 +336,20 @@ mod tests {
                             a.ed.editing == Some(900)
                         }
                         // A new note takes text focus, so undo and redo use a deletion instead.
+                        ("Align left / right", k) | ("Top / bottom", k) | ("Distribute", k) => {
+                            // Three rectangles on a diagonal: every align or distribute key moves one.
+                            for (i, (x, y)) in [(0., 0.), (260., 140.), (700., 420.)].into_iter().enumerate() {
+                                let mut o = Item::new(960 + i as u64, crate::model::RECT, x, y, String::new());
+                                o.w = 120.;
+                                o.h = 80.;
+                                a.data.items.push(o);
+                            }
+                            a.ed.selected = vec![960, 961, 962];
+                            a.tool = SELECT;
+                            let before: Vec<Pos2> = (960..963).map(|id| a.find(id).rect().min).collect();
+                            run(&mut a, chord(k));
+                            (960..963).map(|id| a.find(id).rect().min).collect::<Vec<_>>() != before
+                        }
                         ("Frame selection", k) => {
                             let id = a.data.items.iter().find(|o| o.kind == NOTE).map(|o| o.id).unwrap();
                             a.ed.selected = vec![id];
