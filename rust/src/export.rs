@@ -17,8 +17,13 @@ pub const BUNDLE_VERSION: u32 = 1;
 const SCALE: f32 = 2.;
 const MAX_SIDE: f32 = 8000.;
 const MAX_PIXELS: f32 = 40e6;
-const NOTE_FILL: Color32 = Color32::from_rgb(255, 226, 139);
+/// Exports are always printed on Paper, whichever theme the app shows.
+const P: theme::Theme = LIGHT;
+/// Terminal screen text and its dimmed lines (terminal panes are dark in both themes).
 const SCREEN_TEXT: Color32 = Color32::from_rgb(214, 222, 206);
+const SCREEN_MUTED: Color32 = Color32::from_rgb(150, 156, 146);
+/// Paper dot grid, slightly stronger than on screen so it survives scaling.
+const DOT: Color32 = Color32::from_rgb(214, 205, 177);
 
 /// A file name stem without characters Windows rejects.
 pub fn file_stem(name: &str) -> String {
@@ -212,10 +217,10 @@ fn link(pix: &mut Pixmap, a: Rect, b: Rect, s: f32) {
             start + (end - start) * t * t * (3. - 2. * t) + d * 3. * t * (1. - t) * (1. - 2. * t)
         })
         .collect();
-    polyline(pix, &pts, 2. * s, GREEN);
-    circle(pix, start, 4. * s, GREEN);
+    polyline(pix, &pts, 2. * s, P.accent);
+    circle(pix, start, 4. * s, P.accent);
     for n in [-1., 1.] {
-        polyline(pix, &[end, end - u * 10. * s + u.rot90() * n * 6. * s], 2. * s, GREEN);
+        polyline(pix, &[end, end - u * 10. * s + u.rot90() * n * 6. * s], 2. * s, P.accent);
     }
 }
 
@@ -243,10 +248,10 @@ pub fn render(
         .max(0.05);
     let (w, h) = ((b.width() * s).ceil() as u32, (b.height() * s).ceil() as u32);
     let mut pix = Pixmap::new(w.max(1), h.max(1)).ok_or("Board too large to export")?;
-    pix.fill(skia(PAPER));
+    pix.fill(skia(P.paper));
     // Dot grid aligned with the canvas.
     let gap = 23.;
-    let dot = Color32::from_rgb(214, 205, 177);
+    let dot = DOT;
     let mut gx = (b.min.x / gap).ceil() * gap;
     while gx < b.max.x {
         let mut gy = (b.min.y / gap).ceil() * gap;
@@ -288,7 +293,7 @@ fn card(pix: &mut Pixmap, text: &Text, o: &Item, r: Rect, s: f32, images: &Path,
     for i in 1..=6 {
         fill(pix, r.translate(vec2(0., 3. * s)).expand(i as f32 * 1.4 * s), [rad + i as f32; 4], Color32::from_black_alpha(3));
     }
-    fill(pix, r, [rad; 4], if kind == library::Kind::Note { NOTE_FILL } else { CARD });
+    fill(pix, r, [rad; 4], if kind == library::Kind::Note { P.note } else { P.surface });
     let head = Rect::from_min_size(r.min, vec2(r.width(), 38. * s));
     let body = Rect::from_min_max(head.left_bottom(), r.max);
     let term = kind == library::Kind::Agent;
@@ -298,30 +303,30 @@ fn card(pix: &mut Pixmap, text: &Text, o: &Item, r: Rect, s: f32, images: &Path,
         let tint = workspace::TINT[o.tint.min(4)];
         polyline(pix, &[head.left_bottom() + vec2(4. * s, -s), head.right_bottom() - vec2(4. * s, s)], 2. * s, tint);
     } else if kind == library::Kind::Sketch {
-        polyline(pix, &[head.left_bottom(), head.right_bottom()], s, LINE);
+        polyline(pix, &[head.left_bottom(), head.right_bottom()], s, P.line);
     }
-    outline(pix, r, rad, s, LINE);
+    outline(pix, r, rad, s, P.line);
     let clip = r.shrink(2. * s);
     if let Some(c) = glyph(kind.glyph()) {
-        text.draw(pix, &c.to_string(), FontFamily::Name("lucide".into()), 17. * s, INK, pos2(head.left() + 12. * s, head.center().y), 30. * s, 1, clip, true);
+        text.draw(pix, &c.to_string(), FontFamily::Name("lucide".into()), 17. * s, P.ink, pos2(head.left() + 12. * s, head.center().y), 30. * s, 1, clip, true);
     }
     let name = library::heading(o);
-    text.draw(pix, &name, FontFamily::Name("bold".into()), 15. * s, INK, pos2(head.left() + 39. * s, head.center().y), head.width() - 52. * s, 1, clip, true);
+    text.draw(pix, &name, FontFamily::Name("bold".into()), 15. * s, P.ink, pos2(head.left() + 39. * s, head.center().y), head.width() - 52. * s, 1, clip, true);
     match kind {
         library::Kind::Sketch => {
             for line in &o.lines {
                 let pts: Vec<Pos2> = line.iter().map(|p| body.min + Vec2::from(*p) * s).collect();
-                polyline(pix, &pts, 2.25 * s, INK);
+                polyline(pix, &pts, 2.25 * s, P.ink);
             }
         }
         library::Kind::Note | library::Kind::Other => {
             let area = body.shrink(12. * s);
-            text.draw(pix, &o.body, FontFamily::Proportional, 15. * s, INK, area.min, area.width(), 400, area, false);
+            text.draw(pix, &o.body, FontFamily::Proportional, 15. * s, P.ink, area.min, area.width(), 400, area, false);
         }
         library::Kind::Image => {
             let area = body.shrink(5. * s);
             if !image_into(pix, &images.join(format!("{}.png", o.id)), area) {
-                text.draw(pix, "Image unavailable", FontFamily::Proportional, 12. * s, SOFT, pos2(area.left() + 12. * s, area.center().y), area.width(), 1, area, true);
+                text.draw(pix, "Image unavailable", FontFamily::Proportional, 12. * s, P.muted, pos2(area.left() + 12. * s, area.center().y), area.width(), 1, area, true);
             }
         }
         library::Kind::Agent => {
@@ -331,7 +336,7 @@ fn card(pix: &mut Pixmap, text: &Text, o: &Item, r: Rect, s: f32, images: &Path,
                     text.draw(pix, t, FontFamily::Monospace, 12.5 * s, SCREEN_TEXT, area.min, area.width(), 400, area, false);
                 }
                 None => {
-                    let muted = Color32::from_rgb(150, 156, 146);
+                    let muted = SCREEN_MUTED;
                     text.draw(pix, "Session not running", FontFamily::Proportional, 13. * s, muted, pos2(area.left(), area.top() + 8. * s), area.width(), 1, area, false);
                 }
             }

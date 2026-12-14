@@ -724,6 +724,76 @@ pub struct Browser {
     reveal_frames: u8,
 }
 
+impl Browser {
+    /// A row or library context menu is open.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+    /// Closes an open context menu (Escape closes the topmost layer only, see ux.rs).
+    /// Returns whether one was open.
+    pub(crate) fn close_menu(&mut self) -> bool {
+        self.menu.take().is_some()
+    }
+    /// A project or folder name is being edited in place.
+    #[cfg(test)]
+    pub(crate) fn renaming(&self) -> bool {
+        self.rename.is_some()
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn lib_query(&self) -> &str {
+        &self.lib.query
+    }
+}
+
+/// Library commands offered by the palette (palette.rs), run through the sidebar's actions.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum LibCmd {
+    Find,
+    Rename,
+    ExportPng,
+    ExportBundle,
+    Import,
+    Trash,
+    ShowTrash,
+}
+impl App {
+    /// Runs a palette library command on the active project. Commands that work in the
+    /// sidebar (find, rename, trash) show the library first.
+    pub(crate) fn library_cmd(&mut self, cmd: LibCmd, ctx: &Context, r: Rect) {
+        let id = self.data.library.id;
+        if matches!(cmd, LibCmd::Find | LibCmd::Rename | LibCmd::Trash | LibCmd::ShowTrash) && self.data.library.hidden {
+            self.data.library.hidden = false;
+            self.lib.touched = true;
+            self.fit(r);
+        }
+        match cmd {
+            LibCmd::Find => self.lib.find = true,
+            LibCmd::Rename => self.apply(Action::Rename(Target::Project(id)), ctx, r),
+            LibCmd::ExportPng => self.apply(Action::ExportPng(id), ctx, r),
+            LibCmd::ExportBundle => self.apply(Action::ExportBundle(id), ctx, r),
+            LibCmd::Import => self.apply(Action::Import(String::new()), ctx, r),
+            LibCmd::ShowTrash => {
+                self.lib.trash_open = true;
+                self.lib.reveal = Some(Target::Ui("trash"));
+                self.lib.reveal_frames = 30;
+            }
+            LibCmd::Trash => {
+                // The same confirmation card as the row menu, under the project's row when it
+                // is visible, else under the search box.
+                let at = match self.lib.rects.get(&Target::Project(id)) {
+                    Some(_) => None,
+                    None => Some(self.lib.rects.get(&Target::Ui("search")).map_or(pos2(16., TOP + 84.), |s| s.left_bottom() + vec2(0., 6.))),
+                };
+                self.lib.menus += 1;
+                self.lib.menu = Some(Menu { target: Target::Project(id), at, confirm: true, serial: self.lib.menus, born: false });
+            }
+        }
+    }
+}
+
 enum Action {
     Open(u64),
     Toggle(String),
@@ -755,10 +825,6 @@ enum Action {
 const ROW: f32 = 30.;
 const INDENT: f32 = 14.;
 const TOP: f32 = 58.;
-const ACTIVE: Color32 = Color32::from_rgb(224, 233, 208);
-const PRESS: Color32 = Color32::from_rgb(229, 218, 182);
-const DANGER: Color32 = Color32::from_rgb(158, 51, 36);
-const DANGER_BG: Color32 = Color32::from_rgb(249, 226, 214);
 /// Collapse and menu animation time.
 const EASE: f32 = 0.16;
 
@@ -778,7 +844,7 @@ fn line(ui: &Ui, s: &str, font: FontId, color: Color32, max: f32) -> Arc<Galley>
 }
 fn put(p: &Painter, g: Arc<Galley>, left: f32, cy: f32) -> f32 {
     let w = g.size().x;
-    p.galley(pos2(left, cy - g.size().y / 2.), g, INK);
+    p.galley(pos2(left, cy - g.size().y / 2.), g, t().ink);
     w
 }
 /// Chevron that rotates from right (0) to down (1).
@@ -794,8 +860,9 @@ fn chevron(p: &Painter, c: Pos2, t: f32, col: Color32) {
 fn edges<R>(ui: &Ui, out: &eframe::egui::scroll_area::ScrollAreaOutput<R>) {
     let r = out.inner_rect;
     let off = out.state.offset.y;
+    let card = t().surface;
     let fade = |band: Rect, top: bool| {
-        let (a, b) = if top { (CARD, Color32::TRANSPARENT) } else { (Color32::TRANSPARENT, CARD) };
+        let (a, b) = if top { (card, Color32::TRANSPARENT) } else { (Color32::TRANSPARENT, card) };
         let mut m = eframe::egui::Mesh::default();
         m.colored_vertex(band.left_top(), a);
         m.colored_vertex(band.right_top(), a);
@@ -818,35 +885,53 @@ fn edges<R>(ui: &Ui, out: &eframe::egui::scroll_area::ScrollAreaOutput<R>) {
 }
 /// Live-session pill: a green dot and a count, right-aligned at `right`.
 fn badge(p: &Painter, right: f32, cy: f32, n: usize) -> Rect {
-    let g = p.layout_no_wrap(n.to_string(), bold(10.5), GREEN);
+    let th = t();
+    let g = p.layout_no_wrap(n.to_string(), bold(10.5), th.accent);
     let r = Rect::from_min_max(pos2(right - g.size().x - 17., cy - 8.), pos2(right, cy + 8.));
-    p.rect_filled(r, 8, Color32::from_rgba_unmultiplied(29, 94, 73, 28));
-    p.circle_filled(pos2(r.left() + 6.5, cy), 2.6, GREEN);
-    p.galley(pos2(r.left() + 11.5, cy - g.size().y / 2.), g, GREEN);
+    // A tint of the accent reads on plain, hovered and active rows alike.
+    p.rect_filled(r, 8, fade(th.accent, 0.12));
+    p.circle_filled(pos2(r.left() + 6.5, cy), 2.6, th.accent);
+    p.galley(pos2(r.left() + 11.5, cy - g.size().y / 2.), g, th.accent);
     r
+}
+/// Action button on a sidebar row. Its id is stable so keyboard focus can rest on it.
+fn row_btn(ui: &mut Ui, r: Rect, ic: &str, tip: &str, target: &Target, slot: u8, on: bool) -> bool {
+    Btn::icon(ic)
+        .tip(tip)
+        .tone(if on { Tone::Soft } else { Tone::Ghost })
+        .radius(9)
+        .id(("row-act", target, slot))
+        .show(ui, r)
+        .clicked()
+}
+/// One of the row's action buttons has keyboard focus (keep them visible).
+fn row_focus(ui: &Ui, target: &Target) -> bool {
+    let focused = ui.memory(|m| m.focused());
+    focused.is_some_and(|f| (0..2u8).any(|s| f == ui.id().with(Id::new(("row-act", target, s)))))
 }
 /// Hover, press, selection and keyboard-focus feedback for a sidebar row.
 fn row_bg(ui: &Ui, rect: Rect, resp: &Response, active: bool, selected: bool) {
+    let th = t();
     let ctx = ui.ctx();
     let over = ui.rect_contains_pointer(rect) && !DragAndDrop::has_any_payload(ctx);
-    let hover = ctx.animate_bool_with_time(resp.id.with("hover"), over, 0.1);
-    let press = ctx.animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.06);
+    let hover = motion::fade(ctx, resp.id.with("hover"), over, 0.1);
+    let press = motion::fade(ctx, resp.id.with("press"), resp.is_pointer_button_down_on(), 0.06);
     let p = ui.painter();
     let r = rect.shrink2(vec2(3., 1.));
     if active {
-        p.rect_filled(r, 7, ACTIVE);
+        p.rect_filled(r, 7, th.accent_soft);
     } else if selected {
-        p.rect_filled(r, 7, HOVER.gamma_multiply(0.7));
+        p.rect_filled(r, 7, fade(th.hover, 0.7));
     }
     if hover > 0. {
-        let base = if active { Color32::from_black_alpha(9) } else { HOVER };
-        p.rect_filled(r, 7, base.gamma_multiply(hover));
+        let base = if active { th.tint_hover } else { th.hover };
+        p.rect_filled(r, 7, fade(base, hover));
     }
     if press > 0. {
-        p.rect_filled(r, 7, PRESS.gamma_multiply(press * 0.8));
+        p.rect_filled(r, 7, fade(th.tint_press, press));
     }
     if resp.has_focus() {
-        p.rect_stroke(r, 7, Stroke::new(1.5_f32, GREEN), StrokeKind::Inside);
+        focus_ring_inside(p, r, 7);
     }
 }
 /// Scores a search against a name: contiguous matches beat scattered ones, earlier and
@@ -1288,14 +1373,17 @@ impl App {
     }
     pub fn sidebar(&mut self, ui: &mut Ui, r: Rect, ctx: &Context) {
         let right = self.data.library.right;
-        if btn(
-            ui,
-            rr(278., 12., 34., 34.),
-            if right { "panel-right" } else { "panel-left" },
-            "",
-            "Show or hide library",
-            false,
-        ) {
+        let th = t();
+        ux::zone(ctx, ux::Zone::TopBar);
+        let hidden = self.data.library.hidden;
+        let toggle = Btn::icon(if right { "panel-right" } else { "panel-left" })
+            .tip(if hidden { "Show library" } else { "Hide library" })
+            .hint("Projects, folders and what is on this board")
+            .key("Ctrl+B")
+            .radius(12)
+            .show(ui, rr(278., 12., 34., 34.));
+        ux::zone(ctx, ux::Zone::Sidebar);
+        if toggle.clicked() {
             self.data.library.hidden = !self.data.library.hidden;
             self.lib.touched = true;
             self.lib.menu = None;
@@ -1316,9 +1404,9 @@ impl App {
         let x = if right { v.right() } else { 0. };
         let side = rr(x, TOP, w, r.height() - TOP);
         let p = ui.painter().clone();
-        p.rect_filled(side, 0, CARD);
+        p.rect_filled(side, 0, th.surface);
         let cut = if right { x } else { x + w };
-        p.line_segment([pos2(cut, TOP), pos2(cut, r.bottom())], (1., LINE));
+        p.line_segment([pos2(cut, TOP), pos2(cut, r.bottom())], (1., th.line));
         let pointer = ctx.pointer_latest_pos();
         if ctx.input(|i| i.pointer.any_pressed()) && pointer.is_some_and(|p| !side.contains(p)) {
             self.lib.selected = None;
@@ -1328,8 +1416,8 @@ impl App {
         self.keys(ctx, &mut act);
         // Header: title, count and actions.
         let count = tree.projects.values().map(Vec::len).sum::<usize>();
-        let tw = put(&p, line(ui, "Projects", bold(15.), INK, 120.), x + 16., TOP + 22.);
-        put(&p, line(ui, &count.to_string(), FontId::proportional(12.5), SOFT, 40.), x + 22. + tw, TOP + 22.5);
+        let tw = put(&p, line(ui, "Projects", bold(15.), th.ink, 120.), x + 16., TOP + 22.);
+        put(&p, line(ui, &count.to_string(), FontId::proportional(12.5), th.muted, 40.), x + 22. + tw, TOP + 22.5);
         let b = |i: f32| rr(x + w - 12. - 30. * i, TOP + 8., 28., 28.);
         if btn(ui, b(3.), "folder-plus", "", "New folder", false) {
             act.push(Action::NewFolder(String::new()));
@@ -1340,7 +1428,15 @@ impl App {
         }
         let more = b(1.);
         self.lib.rects.insert(Target::Ui("more"), more);
-        if btn(ui, more, "ellipsis", "", "Library options", self.menu_on(&Target::Ui("more"))) {
+        let on = self.menu_on(&Target::Ui("more"));
+        if Btn::icon("ellipsis")
+            .tip("Library options")
+            .hint("Side, folders, trash")
+            .tone(if on { Tone::Soft } else { Tone::Ghost })
+            .radius(9)
+            .show(ui, more)
+            .clicked()
+        {
             act.push(Action::Menu(Target::Ui("more"), Some(pos2(more.right() - 220., more.bottom() + 4.))));
         }
         // The header also takes drops to the top level, so it stays reachable in long trees.
@@ -1364,10 +1460,10 @@ impl App {
         let drag = ui
             .interact(grip, Id::new("library-split"), Sense::drag())
             .on_hover_cursor(CursorIcon::ResizeVertical);
-        let lit = ctx.animate_bool_with_time(drag.id, drag.hovered() || drag.dragged(), 0.1);
+        let lit = motion::fade(ctx, drag.id, drag.hovered() || drag.dragged(), 0.1);
         p.line_segment(
             [pos2(x + 14., split), pos2(x + w - 14., split)],
-            (1. + lit, LINE.lerp_to_gamma(GREEN, lit * 0.6)),
+            (1. + lit, mix(th.line, th.accent, lit * 0.6)),
         );
         if drag.dragged() {
             if let Some(y) = pointer {
@@ -1407,27 +1503,28 @@ impl App {
         }
     }
     fn search_box(&mut self, ui: &mut Ui, r: Rect, act: &mut Vec<Action>) {
+        let th = t();
         let id = Id::new("library-search");
         self.lib.rects.insert(Target::Ui("search"), r);
         let focused = ui.memory(|m| m.has_focus(id));
         let over = ui.rect_contains_pointer(r);
-        let hover = ui.ctx().animate_bool_with_time(id.with("hover"), over || focused, 0.1);
+        let hover = motion::fade(ui.ctx(), id.with("hover"), over || focused, 0.1);
         let p = ui.painter();
-        p.rect_filled(r, 9, PAPER.lerp_to_gamma(CARD, hover * 0.6));
+        p.rect_filled(r, 9, mix(th.sunken, th.raised, hover * 0.6));
         p.rect_stroke(
             r,
             9,
-            Stroke::new(if focused { 1.5_f32 } else { 1. }, if focused { GREEN } else { LINE.gamma_multiply(0.7 + hover * 0.3) }),
+            Stroke::new(if focused { 1.5_f32 } else { 1. }, if focused { th.accent } else { mix(th.line_soft, th.line, hover) }),
             StrokeKind::Inside,
         );
-        icon(p, pos2(r.left() + 16., r.center().y), "search", 14., if focused { GREEN } else { SOFT });
+        icon(p, pos2(r.left() + 16., r.center().y), "search", 14., if focused { th.accent } else { th.muted });
         if self.lib.find {
             self.lib.find = false;
             ui.memory_mut(|m| m.request_focus(id));
         }
         let field = Rect::from_min_max(pos2(r.left() + 30., r.top()), pos2(r.right() - 30., r.bottom()));
-        let keys = |k: Key| ui.input(|i| i.key_pressed(k));
-        let (down, up, enter, esc) = (keys(Key::ArrowDown), keys(Key::ArrowUp), keys(Key::Enter), keys(Key::Escape));
+        let pressed = |k: Key| ui.input(|i| i.key_pressed(k));
+        let (down, up, enter, esc) = (pressed(Key::ArrowDown), pressed(Key::ArrowUp), pressed(Key::Enter), pressed(Key::Escape));
         let resp = ui.put(
             field,
             TextEdit::singleline(&mut self.lib.query)
@@ -1435,9 +1532,10 @@ impl App {
                 .frame(false)
                 .margin(vec2(0., 8.))
                 .font(FontId::proportional(13.5))
-                .text_color(INK)
-                .hint_text(RichText::new("Search projects").color(SOFT.gamma_multiply(0.85))),
+                .text_color(th.ink)
+                .hint_text(RichText::new("Search projects").color(th.muted)),
         );
+        ux::text_stop(ui, &resp);
         if resp.has_focus() {
             // A focused terminal must not receive these keys.
             self.focus = None;
@@ -1468,14 +1566,7 @@ impl App {
                 self.lib.query.clear();
             }
         } else if !focused {
-            let p = ui.painter();
-            p.text(
-                pos2(r.right() - 10., r.center().y),
-                Align2::RIGHT_CENTER,
-                "Ctrl P",
-                FontId::proportional(11.),
-                SOFT.gamma_multiply(0.7),
-            );
+            keys(ui.painter(), pos2(r.right() - 7., r.center().y), &["Ctrl", "P"], &th);
         }
     }
     fn projects(&mut self, ui: &mut Ui, area: Rect, tree: &Tree, act: &mut Vec<Action>) {
@@ -1527,9 +1618,9 @@ impl App {
                 Drag::Folder(f) => f.contains('/'),
             };
             if movable {
-                let p = ui.painter();
-                p.rect(hint, 7, ACTIVE, Stroke::new(1_f32, GREEN), StrokeKind::Inside);
-                p.text(hint.center(), Align2::CENTER_CENTER, "Move to the top level", FontId::proportional(12.5), GREEN);
+                let (p, th) = (ui.painter(), t());
+                p.rect(hint, 7, th.accent_soft, Stroke::new(1_f32, th.accent), StrokeKind::Inside);
+                p.text(hint.center(), Align2::CENTER_CENTER, "Move to the top level", FontId::proportional(12.5), th.accent);
             }
         }
         if let Some(d) = resp.dnd_release_payload::<Drag>() {
@@ -1572,7 +1663,7 @@ impl App {
         let bottom = ui.cursor().min.y;
         if depth > 0 && bottom > top + 1. {
             let gx = ui.max_rect().left() + 10. + (depth - 1) as f32 * INDENT + 7.;
-            ui.painter().line_segment([pos2(gx, top + 3.), pos2(gx, bottom - 3.)], (1., LINE.gamma_multiply(0.75)));
+            ui.painter().line_segment([pos2(gx, top + 3.), pos2(gx, bottom - 3.)], (1., t().line_soft));
         }
     }
     fn folder_row(&mut self, ui: &mut Ui, tree: &Tree, f: &str, depth: usize, act: &mut Vec<Action>) {
@@ -1592,33 +1683,36 @@ impl App {
         };
         let hovering = resp.dnd_hover_payload::<Drag>().is_some_and(|d| accepts(&d));
         let selected = self.lib.selected.as_ref() == Some(&target) || self.menu_on(&target);
+        ux::stop(ui, &resp);
         row_bg(ui, rect, &resp, false, selected);
+        let th = t();
         let p = ui.painter();
         if hovering {
-            p.rect(rect.shrink2(vec2(3., 1.)), 7, ACTIVE, Stroke::new(1.5_f32, GREEN), StrokeKind::Inside);
+            p.rect(rect.shrink2(vec2(3., 1.)), 7, th.accent_soft, Stroke::new(1.5_f32, th.accent), StrokeKind::Inside);
         }
         if resp.dragged() {
-            p.rect_filled(rect, 0, CARD.gamma_multiply(0.55));
+            p.rect_filled(rect, 0, fade(th.surface, 0.55));
         }
         let cy = rect.center().y;
         let left = rect.left() + 10. + depth as f32 * INDENT;
         let k = tree.fold(ui.ctx(), f);
-        chevron(p, pos2(left + 7., cy), k, SOFT);
-        icon(p, pos2(left + 21., cy), if k > 0.5 { "folder-open" } else { "folder" }, 15., if hovering { GREEN } else { SOFT });
+        chevron(p, pos2(left + 7., cy), k, th.muted);
+        icon(p, pos2(left + 21., cy), if k > 0.5 { "folder-open" } else { "folder" }, 15., if hovering { th.accent } else { th.muted });
         let mut right = rect.right() - 6.;
-        let near = ui.rect_contains_pointer(rect) && tree.drag.is_none();
+        // Row actions show on hover, and while the row has keyboard focus so Tab reaches them.
+        let near = (ui.rect_contains_pointer(rect) || resp.has_focus() || row_focus(ui, &target)) && tree.drag.is_none();
         if (near || self.menu_on(&target)) && !renaming {
             let more = Rect::from_center_size(pos2(right - 12., cy), vec2(24., 24.));
-            if btn(ui, more, "ellipsis", "", "Folder actions", self.menu_on(&target)) {
+            if row_btn(ui, more, "ellipsis", "Folder actions", &target, 0, self.menu_on(&target)) {
                 act.push(Action::Menu(target.clone(), None));
             }
             let add = more.translate(vec2(-26., 0.));
-            if btn(ui, add, "plus", "", "New project in this folder", false) {
+            if row_btn(ui, add, "plus", "New project in this folder", &target, 1, false) {
                 act.push(Action::NewProject(f.to_string()));
             }
             right = add.left() - 4.;
         } else if let Some(n) = tree.total.get(f) {
-            let g = line(ui, &n.to_string(), FontId::proportional(11.5), SOFT, 40.);
+            let g = line(ui, &n.to_string(), FontId::proportional(11.5), th.muted, 40.);
             right -= g.size().x + 4.;
             put(ui.painter(), g, right, cy);
             right -= 6.;
@@ -1628,7 +1722,7 @@ impl App {
             self.rename_field(ui, Rect::from_min_max(pos2(name_x - 3., rect.top() + 3.), pos2(right, rect.bottom() - 3.)), act);
             return;
         }
-        put(ui.painter(), line(ui, leaf(f), bold(13.5), INK, right - name_x - 2.), name_x, cy);
+        put(ui.painter(), line(ui, leaf(f), bold(13.5), th.ink, right - name_x - 2.), name_x, cy);
         if resp.clicked() {
             act.push(Action::Toggle(f.to_string()));
             act.push(Action::Select(target.clone()));
@@ -1661,10 +1755,12 @@ impl App {
             .on_hover_cursor(CursorIcon::PointingHand);
         let active = e.id == tree.active;
         let selected = self.lib.selected.as_ref() == Some(&target) || self.menu_on(&target);
+        ux::stop(ui, &resp);
         row_bg(ui, rect, &resp, active, selected);
+        let th = t();
         let p = ui.painter();
         if resp.dragged() {
-            p.rect_filled(rect, 0, CARD.gamma_multiply(0.55));
+            p.rect_filled(rect, 0, fade(th.surface, 0.55));
         }
         // Drop before or after this row.
         let drop = resp
@@ -1677,17 +1773,17 @@ impl App {
         if let Some((_, after)) = drop {
             let y = if after { rect.bottom() } else { rect.top() };
             let x0 = rect.left() + 10. + depth as f32 * INDENT + 14.;
-            p.line_segment([pos2(x0, y), pos2(rect.right() - 6., y)], (2., GREEN));
-            p.circle_stroke(pos2(x0 - 3., y), 3., (1.5, GREEN));
+            p.line_segment([pos2(x0, y), pos2(rect.right() - 6., y)], (2., th.accent));
+            p.circle_stroke(pos2(x0 - 3., y), 3., (1.5, th.accent));
         }
         let cy = rect.center().y;
         let left = rect.left() + 10. + depth as f32 * INDENT;
-        icon(p, pos2(left + 21., cy), "panels-top-left", 14., if active { GREEN } else { SOFT });
+        icon(p, pos2(left + 21., cy), "panels-top-left", 14., if active { th.accent } else { th.muted });
         let mut right = rect.right() - 6.;
-        let near = ui.rect_contains_pointer(rect) && tree.drag.is_none();
+        let near = (ui.rect_contains_pointer(rect) || resp.has_focus() || row_focus(ui, &target)) && tree.drag.is_none();
         if (near || self.menu_on(&target)) && !renaming {
             let more = Rect::from_center_size(pos2(right - 12., cy), vec2(24., 24.));
-            if btn(ui, more, "ellipsis", "", "Project actions", self.menu_on(&target)) {
+            if row_btn(ui, more, "ellipsis", "Project actions", &target, 0, self.menu_on(&target)) {
                 act.push(Action::Menu(target.clone(), None));
             }
             right = more.left() - 4.;
@@ -1695,9 +1791,9 @@ impl App {
             let when = storage::ago(e.edited, tree.now);
             if !when.is_empty() {
                 // In a narrow sidebar the name wins over the time (shown in the tooltip instead).
-                let g = line(ui, &when, FontId::proportional(11.5), SOFT, 60.);
+                let g = line(ui, &when, FontId::proportional(11.5), th.muted, 60.);
                 let font = if active { bold(13.5) } else { FontId::proportional(13.5) };
-                let full = ui.fonts(|f| f.layout_no_wrap(e.name.clone(), font, INK)).size().x;
+                let full = ui.fonts(|f| f.layout_no_wrap(e.name.clone(), font, th.ink)).size().x;
                 let live = if tree.live.contains_key(&e.id) { 34. } else { 0. };
                 if left + 33. + full + live + g.size().x + 14. <= right {
                     right -= g.size().x + 4.;
@@ -1720,7 +1816,7 @@ impl App {
             return;
         }
         let font = if active { bold(13.5) } else { FontId::proportional(13.5) };
-        let g = line(ui, &e.name, font, if active { GREEN } else { INK }, right - name_x - 2.);
+        let g = line(ui, &e.name, font, if active { th.accent } else { th.ink }, right - name_x - 2.);
         let cut = g.elided;
         put(ui.painter(), g, name_x, cy);
         if resp.clicked() {
@@ -1749,8 +1845,9 @@ impl App {
     fn rename_field(&mut self, ui: &mut Ui, r: Rect, act: &mut Vec<Action>) {
         let id = Id::new("library-rename");
         let Some(rename) = self.lib.rename.as_mut() else { return };
+        let th = t();
         let p = ui.painter();
-        p.rect(r, 6, Color32::WHITE.lerp_to_gamma(CARD, 0.5), Stroke::new(1.5_f32, GREEN), StrokeKind::Inside);
+        p.rect(r, 6, th.raised, Stroke::new(1.5_f32, th.accent), StrokeKind::Inside);
         let fresh = rename.fresh;
         if fresh {
             let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
@@ -1769,8 +1866,9 @@ impl App {
                 .frame(false)
                 .margin(vec2(0., 4.))
                 .font(FontId::proportional(13.5))
-                .text_color(INK),
+                .text_color(th.ink),
         );
+        ux::text_stop(ui, &resp);
         if resp.has_focus() {
             self.focus = None;
         }
@@ -1785,20 +1883,23 @@ impl App {
         ui.add_space(6.);
         let (_, rect) = ui.allocate_space(vec2(width, ROW));
         self.lib.rects.insert(Target::Ui("trash"), rect);
+        self.reveal_row(ui, &Target::Ui("trash"), rect);
         let resp = ui
             .interact(rect, Id::new("trash-row"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let drop = resp.dnd_hover_payload::<Drag>();
+        ux::stop(ui, &resp);
         row_bg(ui, rect, &resp, false, drop.is_some());
+        let th = t();
         let p = ui.painter();
-        p.line_segment([pos2(rect.left() + 8., rect.top() - 3.), pos2(rect.right() - 8., rect.top() - 3.)], (1., LINE.gamma_multiply(0.6)));
+        p.line_segment([pos2(rect.left() + 8., rect.top() - 3.), pos2(rect.right() - 8., rect.top() - 3.)], (1., th.line_soft));
         let cy = rect.center().y;
         let k = ui.ctx().animate_bool_with_time_and_easing(Id::new("trash-open"), self.lib.trash_open, EASE, easing::cubic_out);
-        chevron(p, pos2(rect.left() + 17., cy), k, SOFT);
-        icon(p, pos2(rect.left() + 31., cy), "trash-2", 14., if drop.is_some() { DANGER } else { SOFT });
-        let tw = put(p, line(ui, "Trash", FontId::proportional(13.5), SOFT, 100.), rect.left() + 43., cy);
+        chevron(p, pos2(rect.left() + 17., cy), k, th.muted);
+        icon(p, pos2(rect.left() + 31., cy), "trash-2", 14., if drop.is_some() { th.danger } else { th.muted });
+        let tw = put(p, line(ui, "Trash", FontId::proportional(13.5), th.muted, 100.), rect.left() + 43., cy);
         let n = self.data.library.trash.len();
-        put(p, line(ui, &n.to_string(), FontId::proportional(11.5), SOFT, 40.), rect.left() + 49. + tw, cy);
+        put(p, line(ui, &n.to_string(), FontId::proportional(11.5), th.muted, 40.), rect.left() + 49. + tw, cy);
         if resp.clicked() {
             self.lib.trash_open = !self.lib.trash_open;
         }
@@ -1826,24 +1927,25 @@ impl App {
             let target = Target::Trash(t.id);
             self.lib.rects.insert(target.clone(), row);
             let resp = child.interact(row, Id::new(("trash", t.id)), Sense::click());
+            ux::stop(&child, &resp);
             row_bg(&child, row, &resp, false, self.menu_on(&target));
             let p = child.painter();
             let cy = row.center().y;
             let left = row.left() + 24.;
-            icon(p, pos2(left + 7., cy), if t.folder.is_empty() { "panels-top-left" } else { "folder" }, 14., SOFT.gamma_multiply(0.75));
+            icon(p, pos2(left + 7., cy), if t.folder.is_empty() { "panels-top-left" } else { "folder" }, 14., th.faint);
             let mut right = row.right() - 6.;
-            if child.rect_contains_pointer(row) || self.menu_on(&target) {
+            if child.rect_contains_pointer(row) || self.menu_on(&target) || resp.has_focus() || row_focus(&child, &target) {
                 let more = Rect::from_center_size(pos2(right - 12., cy), vec2(24., 24.));
-                if btn(&mut child, more, "ellipsis", "", "Trash actions", self.menu_on(&target)) {
+                if row_btn(&mut child, more, "ellipsis", "Trash actions", &target, 0, self.menu_on(&target)) {
                     act.push(Action::Menu(target.clone(), None));
                 }
                 let back = more.translate(vec2(-26., 0.));
-                if btn(&mut child, back, "archive-restore", "", "Restore", false) {
+                if row_btn(&mut child, back, "archive-restore", "Restore", &target, 1, false) {
                     act.push(Action::Restore(t.id));
                 }
                 right = back.left() - 4.;
             } else {
-                let g = line(&child, &storage::ago(t.when, tree.now), FontId::proportional(11.5), SOFT, 60.);
+                let g = line(&child, &storage::ago(t.when, tree.now), FontId::proportional(11.5), th.muted, 60.);
                 right -= g.size().x + 4.;
                 put(child.painter(), g, right, cy);
                 right -= 7.;
@@ -1853,7 +1955,7 @@ impl App {
             } else {
                 format!("{} · {}", t.name(), t.pages.len())
             };
-            put(child.painter(), line(&child, &label, FontId::proportional(13.5), SOFT, right - left - 22.), left + 19., cy);
+            put(child.painter(), line(&child, &label, FontId::proportional(13.5), th.muted, right - left - 22.), left + 19., cy);
             if resp.secondary_clicked() {
                 act.push(Action::Menu(target.clone(), child.ctx().pointer_latest_pos()));
             }
@@ -1879,6 +1981,7 @@ impl App {
         found.sort_by(|a, b| b.0.cmp(&a.0).then(b.2.edited.cmp(&a.2.edited)));
         self.lib.hits = found.iter().map(|f| f.2.id).collect();
         self.lib.hit = self.lib.hit.min(found.len().saturating_sub(1));
+        let th = t();
         let p = ui.painter().clone();
         p.text(
             pos2(area.left() + 10., area.top() + 9.),
@@ -1889,16 +1992,16 @@ impl App {
                 n => format!("{n} projects"),
             },
             FontId::proportional(11.5),
-            SOFT,
+            th.muted,
         );
         if found.is_empty() {
             let g = p.layout(
                 format!("Nothing is named like “{}”. Try fewer letters, or a folder name.", q.trim()),
                 FontId::proportional(12.5),
-                SOFT,
+                th.muted,
                 area.width() - 20.,
             );
-            p.galley(area.min + vec2(10., 24.), g, SOFT);
+            p.galley(area.min + vec2(10., 24.), g, th.muted);
             return;
         }
         let list = Rect::from_min_max(area.min + vec2(0., 20.), area.max);
@@ -1914,14 +2017,15 @@ impl App {
                         let resp = ui
                             .interact(rect, Id::new(("hit", e.id)), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
+                        ux::stop(ui, &resp);
                         let active = e.id == tree.active;
                         row_bg(ui, rect, &resp, active, n == self.lib.hit);
                         if n == self.lib.hit && ui.memory(|m| m.has_focus(Id::new("library-search"))) {
-                            ui.painter().rect_stroke(rect.shrink2(vec2(3., 1.)), 7, Stroke::new(1.2_f32, GREEN.gamma_multiply(0.6)), StrokeKind::Inside);
+                            ui.painter().rect_stroke(rect.shrink2(vec2(3., 1.)), 7, Stroke::new(1.2_f32, fade(th.accent, 0.6)), StrokeKind::Inside);
                             ui.scroll_to_rect(rect, None);
                         }
                         let p = ui.painter();
-                        icon(p, pos2(rect.left() + 17., rect.top() + 14.), "panels-top-left", 14., if active { GREEN } else { SOFT });
+                        icon(p, pos2(rect.left() + 17., rect.top() + 14.), "panels-top-left", 14., if active { th.accent } else { th.muted });
                         let mut right = rect.right() - 8.;
                         if let Some(&live) = tree.live.get(&e.id) {
                             right = badge(p, right, rect.top() + 14., live).left() - 6.;
@@ -1933,7 +2037,7 @@ impl App {
                             let start = job.text.len();
                             job.text.push(c);
                             let font = if hit { bold(13.5) } else { FontId::proportional(13.5) };
-                            let color = if hit { GREEN } else { INK };
+                            let color = if hit { th.accent } else { th.ink };
                             let end = job.text.len();
                             let same = job.sections.last().is_some_and(|s| s.format.font_id == font && s.format.color == color);
                             if same {
@@ -1952,7 +2056,7 @@ impl App {
                         let place = if e.group.is_empty() { "Top level".to_string() } else { e.group.replace('/', "  ›  ") };
                         let when = storage::ago(e.edited, tree.now);
                         let sub = if when.is_empty() { place } else { format!("{place}  ·  {when}") };
-                        put(p, line(ui, &sub, FontId::proportional(11.5), SOFT, rect.width() - 40.), rect.left() + 31., rect.top() + 30.);
+                        put(p, line(ui, &sub, FontId::proportional(11.5), th.muted, rect.width() - 40.), rect.left() + 31., rect.top() + 30.);
                         if resp.clicked() {
                             act.push(Action::Open(e.id));
                             self.lib.query.clear();
@@ -1967,12 +2071,13 @@ impl App {
     }
     /// The active board's items with type filters.
     fn canvas_items(&mut self, ui: &mut Ui, area: Rect, act: &mut Vec<Action>) {
+        let th = t();
         let (x, w) = (area.left(), area.width());
         let p = ui.painter().clone();
         let top = area.top();
         let n = self.data.items.len();
-        let tw = put(&p, line(ui, "On canvas", bold(14.), INK, 120.), x + 16., top + 20.);
-        put(&p, line(ui, &n.to_string(), FontId::proportional(12.5), SOFT, 40.), x + 22. + tw, top + 20.5);
+        let tw = put(&p, line(ui, "On canvas", bold(14.), th.ink, 120.), x + 16., top + 20.);
+        put(&p, line(ui, &n.to_string(), FontId::proportional(12.5), th.muted, 40.), x + 22. + tw, top + 20.5);
         if btn(ui, rr(x + w - 72., top + 6., 28., 28.), "image-plus", "", "Import images", false) {
             act.push(Action::Pick);
         }
@@ -1998,7 +2103,7 @@ impl App {
         if n > 0 {
             for (k, c) in chips {
                 let label = c.to_string();
-                let g = p.layout_no_wrap(label, FontId::proportional(12.), INK);
+                let g = p.layout_no_wrap(label, FontId::proportional(12.), th.ink);
                 let width = g.size().x + if k.is_some() { 32. } else { 36. };
                 if cx + width > x + w - 10. {
                     break;
@@ -2008,16 +2113,17 @@ impl App {
                 let resp = ui
                     .interact(r, Id::new(("chip", k.map(|k| k as u8))), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
-                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
-                let fill = if on { GREEN } else { HOVER.gamma_multiply(0.45 + hover * 0.55) };
+                ux::stop(ui, &resp);
+                let hover = motion::fade(ui.ctx(), resp.id, resp.hovered(), 0.1);
+                let fill = if on { th.accent } else { mix(fade(th.hover, 0.45), th.hover, hover) };
                 p.rect_filled(r.shrink(if resp.is_pointer_button_down_on() { 1. } else { 0. }), 12, fill);
                 if resp.has_focus() {
-                    p.rect_stroke(r, 12, Stroke::new(1.5_f32, GREEN), StrokeKind::Outside);
+                    focus_ring(&p, r, 12, th.accent);
                 }
-                let fg = if on { CARD } else { INK };
+                let fg = if on { th.accent_ink } else { th.ink };
                 let tx = match k {
                     Some(kind) => {
-                        icon(&p, pos2(r.left() + 13., cy), kind.glyph(), 13., if on { CARD } else { SOFT });
+                        icon(&p, pos2(r.left() + 13., cy), kind.glyph(), 13., if on { th.accent_ink } else { th.muted });
                         r.left() + 22.
                     }
                     None => {
@@ -2027,7 +2133,7 @@ impl App {
                         r.left() + 14. + aw
                     }
                 };
-                let g = p.layout_no_wrap(c.to_string(), FontId::proportional(12.), if on { CARD } else { SOFT });
+                let g = p.layout_no_wrap(c.to_string(), FontId::proportional(12.), if on { th.accent_ink } else { th.muted });
                 p.galley(pos2(tx, cy - g.size().y / 2.), g, fg);
                 if resp.clicked() {
                     act.push(Action::Filter(if on { None } else { k }));
@@ -2042,10 +2148,10 @@ impl App {
             let g = p.layout(
                 "Nothing on this board yet. Add a sketch, a note or an agent from the dock, or drop images here.".into(),
                 FontId::proportional(12.5),
-                SOFT,
+                th.muted,
                 w - 40.,
             );
-            p.galley(pos2(x + 20., top + 52.), g, SOFT);
+            p.galley(pos2(x + 20., top + 52.), g, th.muted);
             return;
         }
         let filter = self.lib.filter;
@@ -2067,26 +2173,27 @@ impl App {
                         let resp = ui
                             .interact(row, Id::new(("item", o.id)), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
+                        ux::stop(ui, &resp);
                         let selected = self.focus == Some(o.id) || self.source == Some(o.id);
                         row_bg(ui, row, &resp, selected, false);
                         let p = ui.painter();
                         let kind = Kind::of(o.kind);
                         let tile = Rect::from_center_size(row.left_center() + vec2(21., 0.), vec2(30., 30.));
                         let bg = match kind {
-                            Kind::Note => Color32::from_rgb(252, 228, 150),
-                            Kind::Agent => Color32::from_rgb(214, 230, 213),
-                            _ => HOVER,
+                            Kind::Note => th.note,
+                            Kind::Agent => th.accent_soft,
+                            _ => th.sunken,
                         };
                         p.rect_filled(tile, 8, bg);
                         if let Some(t) = self.lib.images.get(&o.id) {
                             fit_image(p, t, tile.shrink(1.))
                         } else {
-                            icon(p, tile.center(), if kind == Kind::Other { model::glyph(o.kind) } else { kind.glyph() }, 16., GREEN)
+                            icon(p, tile.center(), if kind == Kind::Other { model::glyph(o.kind) } else { kind.glyph() }, 16., if kind == Kind::Note { th.ink } else { th.accent })
                         }
                         let live = self.terms.get(&o.id).is_some_and(|t| !t.ended);
                         let reserve = if kind == Kind::Agent { 40. } else { 6. };
                         let max = row.width() - 50. - reserve;
-                        put(p, line(ui, &title(o), bold(13.), INK, max), row.left() + 44., row.center().y - 8.);
+                        put(p, line(ui, &title(o), bold(13.), th.ink, max), row.left() + 44., row.center().y - 8.);
                         let n = self
                             .data
                             .links
@@ -2109,10 +2216,10 @@ impl App {
                         }
                         let tx = row.left() + 44.;
                         if kind == Kind::Agent {
-                            p.circle_filled(pos2(tx + 3., row.center().y + 9.), 3., if live { GREEN } else { LINE });
-                            put(p, line(ui, &tag, FontId::proportional(11.5), SOFT, max - 10.), tx + 10., row.center().y + 9.);
+                            p.circle_filled(pos2(tx + 3., row.center().y + 9.), 3., if live { th.success } else { th.faint });
+                            put(p, line(ui, &tag, FontId::proportional(11.5), th.muted, max - 10.), tx + 10., row.center().y + 9.);
                         } else {
-                            put(p, line(ui, &tag, FontId::proportional(11.5), SOFT, max), tx, row.center().y + 9.);
+                            put(p, line(ui, &tag, FontId::proportional(11.5), th.muted, max), tx, row.center().y + 9.);
                         }
                         if resp.clicked() {
                             act.push(Action::Jump(o.id));
@@ -2227,8 +2334,9 @@ impl App {
             rows.iter().map(|r| if r.is_some() { 30. } else { 9. }).sum::<f32>() + 12.
         };
         // Wrap the confirmation text to size the card.
-        let title = ctx.fonts(|f| f.layout(subject.clone(), bold(14.), INK, w - 32.));
-        let body = ctx.fonts(|f| f.layout(detail.clone(), FontId::proportional(12.5), SOFT, w - 32.));
+        let th = t();
+        let title = ctx.fonts(|f| f.layout(subject.clone(), bold(14.), th.ink, w - 32.));
+        let body = ctx.fonts(|f| f.layout(detail.clone(), FontId::proportional(12.5), th.muted, w - 32.));
         let h = if m.confirm { 16. + title.size().y + 6. + body.size().y + 16. + 32. + 14. } else { h };
         let screen = ctx.screen_rect();
         let mut pos = anchor;
@@ -2245,6 +2353,7 @@ impl App {
         let mut close = false;
         let mut confirm = m.confirm;
         let card = Rect::from_min_size(pos, vec2(w, h));
+        ux::zone(ctx, ux::Zone::Popover);
         Area::new(Id::new("library-menu"))
             .order(Order::Foreground)
             .fixed_pos(pos - vec2(0., (1. - t) * 6.))
@@ -2255,31 +2364,30 @@ impl App {
                 let (_, _) = ui.allocate_exact_size(card.size(), Sense::hover());
                 let p = ui.painter().clone();
                 let p = &p;
-                surface(p, card, 12, CARD, LINE);
+                elevated(p, card, 12, th.raised, th.line_soft, 2);
                 if confirm {
                     let mut y = card.top() + 16.;
-                    p.galley(pos2(card.left() + 16., y), title.clone(), INK);
+                    p.galley(pos2(card.left() + 16., y), title.clone(), th.ink);
                     y += title.size().y + 6.;
-                    p.galley(pos2(card.left() + 16., y), body.clone(), SOFT);
+                    p.galley(pos2(card.left() + 16., y), body.clone(), th.muted);
                     let by = card.bottom() - 46.;
                     let cancel = rr(card.left() + 16., by, 76., 32.);
                     let go = Rect::from_min_max(pos2(cancel.right() + 8., by), pos2(card.right() - 16., by + 32.));
                     self.lib.rects.insert(Target::Ui("confirm"), go);
-                    if btn(ui, cancel, "", "Cancel", "", false) {
+                    if Btn::new("", "Cancel").tone(Tone::Soft).radius(9).sizes(15., 13.).id("library-cancel").show(ui, cancel).clicked() {
                         close = true;
                     }
-                    let resp = ui
-                        .interact(go, Id::new("library-confirm"), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
-                    let r = go.shrink(if resp.is_pointer_button_down_on() { 1. } else { 0. });
-                    p.rect_filled(r, 9, DANGER.lerp_to_gamma(Color32::BLACK, hover * 0.18));
-                    if resp.has_focus() {
-                        p.rect_stroke(r.expand(2.), 11, Stroke::new(1.5_f32, DANGER), StrokeKind::Inside);
-                    }
                     let label = if matches!(m.target, Target::Trash(_)) { "Delete forever" } else { "Move to trash" };
-                    p.text(r.center(), Align2::CENTER_CENTER, label, bold(13.), Color32::WHITE);
-                    if resp.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let resp = Btn::new("trash-2", label)
+                        .tone(Tone::Danger)
+                        .radius(9)
+                        .sizes(15., 13.)
+                        .id("library-confirm")
+                        .show(ui, go);
+                    // Enter confirms, unless keyboard focus is on another control (Cancel).
+                    let focus = ui.memory(|mem| mem.focused());
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter)) && focus.is_none_or(|f| f == resp.id);
+                    if resp.clicked() || enter {
                         act.push(match &m.target {
                             Target::Trash(tid) => Action::Purge(*tid),
                             t => Action::Trash(t.clone()),
@@ -2291,7 +2399,7 @@ impl App {
                 let mut y = card.top() + 6.;
                 for r in rows.into_iter() {
                     let Some(r) = r else {
-                        p.line_segment([pos2(card.left() + 12., y + 4.5), pos2(card.right() - 12., y + 4.5)], (1., LINE.gamma_multiply(0.7)));
+                        p.line_segment([pos2(card.left() + 12., y + 4.5), pos2(card.right() - 12., y + 4.5)], (1., th.line_soft));
                         y += 9.;
                         continue;
                     };
@@ -2313,17 +2421,21 @@ impl App {
                     let resp = ui
                         .interact(rect, Id::new(("menu-row", &r.label)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
-                    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), 0.08);
-                    let col = if r.danger { DANGER } else { INK };
-                    let bg = if r.danger { DANGER_BG } else { HOVER };
-                    p.rect_filled(rect, 7, bg.gamma_multiply(hover));
+                    ux::stop(ui, &resp);
+                    let hover = motion::fade(ui.ctx(), resp.id, resp.hovered() || resp.has_focus(), 0.08);
+                    let col = if r.danger { th.danger } else { th.ink };
+                    let bg = if r.danger { th.danger_soft } else { th.hover };
+                    p.rect_filled(rect, 7, fade(bg, hover));
                     if resp.is_pointer_button_down_on() {
-                        p.rect_filled(rect, 7, PRESS.gamma_multiply(0.5));
+                        p.rect_filled(rect, 7, th.tint_press);
                     }
-                    icon(p, pos2(rect.left() + 16., rect.center().y), r.icon, 15., if r.danger { DANGER } else { SOFT });
+                    if resp.has_focus() {
+                        focus_ring_inside(p, rect, 7);
+                    }
+                    icon(p, pos2(rect.left() + 16., rect.center().y), r.icon, 15., if r.danger { th.danger } else { th.muted });
                     p.text(pos2(rect.left() + 34., rect.center().y), Align2::LEFT_CENTER, &r.label, FontId::proportional(13.5), col);
                     if !r.hint.is_empty() {
-                        p.text(pos2(rect.right() - 10., rect.center().y), Align2::RIGHT_CENTER, r.hint, FontId::proportional(11.5), SOFT.gamma_multiply(0.8));
+                        keys(p, pos2(rect.right() - 8., rect.center().y), &split_keys(r.hint), &th);
                     }
                     if resp.clicked() {
                         match r.action {
@@ -2336,6 +2448,7 @@ impl App {
                     }
                 }
             });
+        ux::zone(ctx, ux::Zone::Sidebar);
         let outside = ctx.input(|i| i.pointer.any_pressed())
             && ctx.pointer_latest_pos().is_some_and(|p| !card.expand(4.).contains(p));
         if close || (outside && m.born && t > 0.) || (ctx.input(|i| i.key_pressed(Key::Escape)) && self.lib.rename.is_none()) {
@@ -2469,7 +2582,7 @@ impl App {
         {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        match self.shot.as_str() {
+        match self.shot_mode() {
             "library" => {
                 self.lib.trash_open = true;
                 self.lib.menus += 1;
@@ -2517,11 +2630,12 @@ fn ghost(ctx: &Context, d: &Drag, at: Pos2, data: &Book) {
         Drag::Folder(f) => ("folder", leaf(f).to_string()),
     };
     let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("library-ghost")));
-    let g = p.layout_no_wrap(name, FontId::proportional(13.), INK);
+    let th = t();
+    let g = p.layout_no_wrap(name, FontId::proportional(13.), th.ink);
     let r = Rect::from_min_size(at + vec2(14., 8.), vec2(g.size().x.min(180.) + 40., 28.));
-    surface(&p, r, 8, CARD, GREEN.gamma_multiply(0.6));
-    icon(&p, pos2(r.left() + 15., r.center().y), glyph, 14., GREEN);
-    p.with_clip_rect(r.shrink(2.)).galley(pos2(r.left() + 29., r.center().y - g.size().y / 2.), g, INK);
+    elevated(&p, r, 8, th.raised, fade(th.accent, 0.6), 2);
+    icon(&p, pos2(r.left() + 15., r.center().y), glyph, 14., th.accent);
+    p.with_clip_rect(r.shrink(2.)).galley(pos2(r.left() + 29., r.center().y - g.size().y / 2.), g, th.ink);
 }
 
 pub fn short(name: &str, n: usize) -> String {

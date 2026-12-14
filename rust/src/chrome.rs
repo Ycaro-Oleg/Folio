@@ -2,6 +2,7 @@
 //! The minimap (minimap.rs) and the empty-board onboarding (welcome.rs) are painted from here.
 use super::*;
 use theme::{Btn, Tone};
+use ux::Zone;
 
 /// What a dock entry does when clicked or run from the palette.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -89,12 +90,19 @@ impl App {
     pub(crate) fn chrome(&mut self, ui: &mut Ui, r: Rect, ctx: &Context) {
         let th = t();
         let view = self.viewport(r);
+        // Keyboard focus zones (Tab order): top bar, library, view, dock, then the board.
+        ux::zone(ctx, Zone::View);
         self.welcome(ui, r, ctx);
+        self.whats_new_card(ui, r, ctx);
         self.minimap(ui, r, ctx);
+        ux::zone(ctx, Zone::TopBar);
         self.top_bar(ui, r, ctx, &th);
+        ux::zone(ctx, Zone::View);
         self.zoom_pill(ui, view, r, &th);
+        ux::zone(ctx, Zone::Dock);
         let dock = self.dock(ui, r, ctx, &th);
         self.mode_chip(ui, ctx, dock, &th);
+        ux::zone(ctx, Zone::Board);
         // "<Agent> edited the board · Undo · Review" (agents feature, agent.rs).
         self.edit_banner(ui, view, ctx);
     }
@@ -119,9 +127,10 @@ impl App {
         icon(&p, mark.center(), "layers", 16., th.accent_ink);
         let brand = label(&p, pos2(53., 29.), Align2::LEFT_CENTER, "Folio", 19., th.ink, true);
         // Project breadcrumb (left of the library toggle, which library.rs draws at x = 278).
-        let name = short(&self.data.library.project, 18);
-        let name_w = measure(ctx, &name, 14., true);
         let crumb_x = brand.right() + 17.;
+        // The name ends before the switcher chevron: 12 px inset, 32 px for the chevron.
+        let name = fit_text(ctx, &self.data.library.project, 14., true, 272. - crumb_x - 44.);
+        let name_w = measure(ctx, &name, 14., true);
         let crumb = rr(crumb_x, 13., (name_w + 44.).min(272. - crumb_x), 32.);
         icon(&p, pos2(brand.right() + 9., 29.), "chevron-right", 13., th.faint);
         let tip = format!("{} / {}", self.data.library.group, self.data.library.project);
@@ -150,7 +159,8 @@ impl App {
         let gear = rr(new_term.left() - 42., 11., 36., 36.);
         if Btn::icon("settings")
             .tip("Settings")
-            .hint("Theme, motion and minimap")
+            .hint("Theme, motion, interface scale and minimap")
+            .key("Ctrl+,")
             .selected(false)
             .radius(11)
             .show(ui, gear)
@@ -168,6 +178,7 @@ impl App {
         let dark = self.ux.prefs.dark;
         if Btn::new("", "")
             .tip(if dark { "Switch to Paper" } else { "Switch to Night paper" })
+            .hint("Also in Settings and Ctrl+K")
             .radius(11)
             .id("theme-toggle")
             .show(ui, mode)
@@ -241,6 +252,7 @@ impl App {
         let y = zoom.top() + 4.;
         if Btn::icon("minus")
             .tip("Zoom out")
+            .hint("Or scroll on the board")
             .radius(14)
             .sizes(15., 13.)
             .show(ui, rr(zoom.left() + 4., y, 28., 28.))
@@ -262,6 +274,7 @@ impl App {
         }
         if Btn::icon("plus")
             .tip("Zoom in")
+            .hint("Or scroll on the board")
             .radius(14)
             .sizes(15., 13.)
             .show(ui, rr(zoom.right() - 32., y, 28., 28.))
@@ -387,7 +400,8 @@ impl App {
         let res = ui
             .interact(rect, Id::new("mode-chip"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Leave this mode");
+            .on_hover_ui(|ui| theme::tip_ui(ui, "Leave this mode", "Back to Select", "Esc"));
+        ux::stop(ui, &res);
         let p = ui.painter().clone();
         let hover = motion::fade(ctx, Id::new("chip-h"), res.hovered(), 0.1);
         p.add(shadow(1).as_shape(rect, 17));
@@ -404,6 +418,9 @@ impl App {
         let nr = label(&p, pos2(x, rect.center().y), Align2::LEFT_CENTER, d.name, 13., fade(th.ink, k), true);
         label(&p, pos2(nr.right() + 10., rect.center().y), Align2::LEFT_CENTER, &msg, 13., fade(th.muted, k), false);
         keys(&p, rect.right_center() - vec2(10., 0.), &["Esc"], th);
+        if res.has_focus() {
+            focus_ring(&p, rect, 17, th.accent);
+        }
         if res.clicked() {
             self.reset();
         }
@@ -422,8 +439,9 @@ pub(crate) fn pill(
     let res = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    ux::stop(ui, &res);
     let ctx = ui.ctx().clone();
-    let hover = motion::fade(&ctx, id.with("h"), res.hovered(), 0.11);
+    let hover = motion::fade(&ctx, id.with("h"), res.hovered() || res.has_focus(), 0.11);
     let down = motion::fade(&ctx, id.with("d"), res.is_pointer_button_down_on(), 0.07);
     let b = r.shrink2(r.size() * 0.012 * down);
     let rad = (b.height() / 2.) as u8;

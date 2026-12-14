@@ -61,6 +61,7 @@ impl App {
         let dragging = ctx.data(|d| d.get_temp::<bool>(drag_id)).unwrap_or(false);
         let show = self.ux.prefs.minimap && bounds.is_positive() && (!fits || dragging);
         let k = motion::fade(ctx, Id::new("minimap"), show, 0.18);
+        self.ux.minimap_at = None;
         if k <= 0.01 {
             return;
         }
@@ -76,6 +77,8 @@ impl App {
             frame = frame.translate(vec2(0., dock.top() - 12. - frame.bottom()));
         }
         frame = frame.translate(vec2(0., (1. - k) * 8.));
+        // Toasts keep clear of it (ux_end).
+        self.ux.minimap_at = Some(frame);
         let map = map.place(frame.min + vec2(8., 8.));
         let res = ui
             .interact(frame, Id::new("minimap"), Sense::click_and_drag())

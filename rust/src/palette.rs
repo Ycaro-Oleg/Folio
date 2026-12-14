@@ -102,6 +102,20 @@ pub enum Cmd {
     NewFolder,
     OpenProject(usize),
     Arrange(tools::Arrange),
+    Undo,
+    Redo,
+    Duplicate,
+    Delete,
+    SelectAll,
+    Front,
+    Back,
+    Fit,
+    ZoomSelection,
+    Grid,
+    /// Interface scale: one step bigger (1), smaller (-1) or back to 100% (0).
+    Scale(i8),
+    WhatsNew,
+    Library(library::LibCmd),
 }
 pub struct Entry {
     pub cmd: Cmd,
@@ -180,13 +194,38 @@ impl App {
             "",
             "claude codex gemini shell powershell bash wsl cli",
         );
+        // Each shape on its own, besides the dock's Shapes button (which remembers the last one).
+        for (tool, name, icon, key, words) in [
+            (tools::T_RECT, "Rectangle tool", "square", "R", "shape box frame"),
+            (tools::T_ELLIPSE, "Ellipse tool", "circle", "O", "shape circle oval"),
+            (tools::T_ARROW, "Arrow tool", "move-up-right", "A", "shape line connector"),
+        ] {
+            add(Cmd::Dock(Act::Tool(tool)), name.into(), "Tools", icon, key, words);
+        }
         add(Cmd::Paste, "Paste screenshot".into(), "Create", "clipboard", "Ctrl+V", "image clipboard");
         for (a, title, icon, key, words) in self.arrange_commands() {
             add(Cmd::Arrange(a), title, "Arrange", icon, key, words);
         }
+        add(Cmd::Undo, "Undo".into(), "Edit", "undo-2", "Ctrl+Z", "back revert");
+        add(Cmd::Redo, "Redo".into(), "Edit", "redo-2", "Ctrl+Y", "again forward");
+        add(Cmd::Duplicate, "Duplicate selection".into(), "Edit", "copy", "Ctrl+D", "clone copy");
+        add(Cmd::Delete, "Delete selection".into(), "Edit", "trash-2", "Del", "remove erase");
+        add(Cmd::SelectAll, "Select all".into(), "Edit", "box-select", "Ctrl+A", "everything");
+        add(Cmd::Front, "Bring to front".into(), "Edit", "bring-to-front", "]", "order raise top");
+        add(Cmd::Back, "Send to back".into(), "Edit", "send-to-back", "[", "order lower bottom");
+        add(Cmd::Fit, "Fit board".into(), "View", "maximize", "Shift+1", "zoom all overview");
+        add(Cmd::ZoomSelection, "Zoom to selection".into(), "View", "focus", "Shift+2", "frame selected");
         add(Cmd::ZoomIn, "Zoom in".into(), "View", "zoom-in", "", "bigger magnify");
         add(Cmd::ZoomOut, "Zoom out".into(), "View", "zoom-out", "", "smaller");
         add(Cmd::ZoomReset, "Zoom to 100%".into(), "View", "scan-search", "", "actual size reset");
+        add(
+            Cmd::Grid,
+            if self.ed.grid { "Turn grid snap off" } else { "Turn grid snap on" }.into(),
+            "View",
+            "grid-3x3",
+            "Ctrl+'",
+            "snap align grid",
+        );
         let hidden = self.data.library.hidden;
         add(
             Cmd::Sidebar,
@@ -224,8 +263,12 @@ impl App {
             "",
             "animation motion accessibility calm",
         );
+        add(Cmd::Scale(1), "Bigger interface".into(), "Appearance", "a-large-small", "Ctrl+=", "interface scale zoom ui larger text");
+        add(Cmd::Scale(-1), "Smaller interface".into(), "Appearance", "a-large-small", "Ctrl+-", "interface scale zoom ui text");
+        add(Cmd::Scale(0), "Reset interface scale".into(), "Appearance", "scaling", "Ctrl+0", "interface 100% default");
         add(Cmd::Help, "Keyboard shortcuts".into(), "Help", "keyboard", "?", "help keys hotkeys cheatsheet");
-        add(Cmd::Settings, "Settings".into(), "Folio", "settings", "", "preferences options");
+        add(Cmd::WhatsNew, "What's new in 2.0".into(), "Help", "sparkles", "", "release notes changes features");
+        add(Cmd::Settings, "Settings".into(), "Folio", "settings", "Ctrl+,", "preferences options");
         add(
             Cmd::ProjectFolder,
             "Project folder…".into(),
@@ -236,6 +279,16 @@ impl App {
         );
         add(Cmd::NewProject, "New project…".into(), "Project", "plus", "", "board create");
         add(Cmd::NewFolder, "New folder…".into(), "Project", "folder-plus", "", "group create");
+        use library::LibCmd;
+        add(Cmd::Library(LibCmd::Find), "Find a project".into(), "Project", "search", "Ctrl+P", "search library jump");
+        add(Cmd::Library(LibCmd::Rename), "Rename project".into(), "Project", "pencil", "F2", "name title");
+        add(Cmd::Library(LibCmd::ExportPng), "Export PNG…".into(), "Project", "image-down", "", "image picture save share");
+        add(Cmd::Library(LibCmd::ExportBundle), "Export .folio…".into(), "Project", "package", "", "bundle file share backup");
+        add(Cmd::Library(LibCmd::Import), "Import .folio…".into(), "Project", "package-open", "", "bundle file open load");
+        add(Cmd::Library(LibCmd::Trash), "Move project to trash…".into(), "Project", "trash-2", "", "delete remove");
+        if !self.data.library.trash.is_empty() {
+            add(Cmd::Library(LibCmd::ShowTrash), "Show trash".into(), "Project", "archive-restore", "", "deleted restore recover");
+        }
         for (i, page) in self.data.library.others.iter().enumerate() {
             add(
                 Cmd::OpenProject(i),
@@ -307,6 +360,30 @@ impl App {
                     self.open(id, ctx)
                 }
             }
+            // The same App methods the board keys use (tools.rs `shortcuts`).
+            Cmd::Undo => self.undo(ctx, false),
+            Cmd::Redo => self.undo(ctx, true),
+            Cmd::Duplicate => self.duplicate(ctx),
+            Cmd::Delete => self.delete_selected(),
+            Cmd::SelectAll => {
+                self.ed.selected = self.data.items.iter().map(|o| o.id).collect();
+                self.focus = None;
+            }
+            Cmd::Front => self.restack(true),
+            Cmd::Back => self.restack(false),
+            Cmd::Fit => self.fit(r),
+            Cmd::ZoomSelection => self.zoom_selection(r),
+            Cmd::Grid => {
+                self.ed.grid = !self.ed.grid;
+                self.notice = if self.ed.grid { "Grid snap on · Ctrl+' to turn off" } else { "Grid snap off" }.into();
+            }
+            Cmd::Scale(d) => {
+                let step = self.ux.prefs.scale_step() as i32;
+                let to = if d == 0 { 1 } else { (step + d as i32).clamp(0, ux::SCALES.len() as i32 - 1) };
+                self.set_scale(ctx, to as usize, true);
+            }
+            Cmd::WhatsNew => self.ux.whats_new = true,
+            Cmd::Library(c) => self.library_cmd(c, ctx, r),
         }
     }
     /// Zooms around the center of the visible board.
@@ -333,13 +410,22 @@ impl App {
         let rect = Rect::from_min_size(pos2(r.center().x - w / 2., top), vec2(w, h));
         let mut run = None;
         if open {
-            // Keyboard navigation happens before the text field sees the keys.
+            // Keyboard navigation happens before the text field sees the keys. Tab and
+            // Shift+Tab arrive through the focus hook (ux.rs) and move the selection here.
+            let tabs: Vec<bool> = self
+                .ux
+                .nav
+                .iter()
+                .filter_map(|n| match n {
+                    ux::Nav::Tab(back) => Some(*back),
+                    _ => None,
+                })
+                .collect();
+            self.ux.nav.retain(|n| !matches!(n, ux::Nav::Tab(_)));
             let (up, down, enter, page_up, page_down) = ctx.input_mut(|i| {
                 (
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp)
-                        | i.consume_key(Modifiers::SHIFT, Key::Tab),
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown)
-                        | i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.consume_key(Modifiers::NONE, Key::ArrowUp) | tabs.iter().any(|b| *b),
+                    i.consume_key(Modifiers::NONE, Key::ArrowDown) | tabs.iter().any(|b| !*b),
                     i.consume_key(Modifiers::NONE, Key::Enter),
                     i.consume_key(Modifiers::NONE, Key::PageUp),
                     i.consume_key(Modifiers::NONE, Key::PageDown),
@@ -488,7 +574,7 @@ impl App {
                             );
                             let ks = split_keys(e.key);
                             if ks.is_empty() {
-                                label(&clip, rr.right_center() - vec2(14., 0.), Align2::RIGHT_CENTER, e.group, 12., th.faint, false);
+                                label(&clip, rr.right_center() - vec2(14., 0.), Align2::RIGHT_CENTER, e.group, 12., th.muted, false);
                             } else {
                                 keys(&clip, rr.right_center() - vec2(12., 0.), &ks, &th);
                             }
@@ -524,7 +610,7 @@ impl App {
                         Align2::RIGHT_CENTER,
                         &format!("{n} {}", if n == 1 { "command" } else { "commands" }),
                         12.,
-                        th.faint,
+                        th.muted,
                         false,
                     );
                 });
@@ -587,5 +673,66 @@ mod tests {
         assert_eq!(rank(&list, "new sk")[0].0, 2, "every token must match");
         assert_eq!(rank(&list, "").len(), 4);
         assert!(rank(&list, "qqq").is_empty());
+    }
+
+    /// The palette exposes every canvas tool and command, and each one runs.
+    #[test]
+    fn palette_covers_every_tool_and_command() {
+        use crate::tools::*;
+        let ctx = Context::default();
+        let mut app = crate::test_app(&ctx);
+        app.data.library.hidden = true;
+        let r = rr(0., 0., 1220., 770.);
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        let titles: Vec<String> = app.commands().iter().map(|e| e.title.clone()).collect();
+        let has = |t: &str| titles.iter().any(|x| x.starts_with(t));
+        for want in [
+            "Select tool", "Hand tool", "Pen tool", "Eraser tool", "Rectangle tool", "Ellipse tool", "Arrow tool",
+            "Text tool", "Link tool", "Shapes", "New note", "New sketch", "Import images", "New agent terminal",
+            "Undo", "Redo", "Duplicate selection", "Delete selection", "Select all", "Bring to front", "Send to back",
+            "Fit board", "Zoom to selection", "Turn grid snap", "Zoom in", "Zoom out", "Export PNG", "Export .folio",
+            "Import .folio", "Rename project", "Find a project", "New project", "New folder", "Move project to trash",
+            "Show library", "Move library to the", "Switch to", "Reduce motion", "Bigger interface",
+            "Smaller interface", "Reset interface scale", "Keyboard shortcuts", "What's new", "Settings",
+        ] {
+            assert!(has(want), "palette is missing {want:?}: {titles:?}");
+        }
+        // Every entry with a shortcut shows the same keys the board and the help sheet use.
+        let sheet: Vec<&str> = crate::help::SHORTCUTS.iter().flat_map(|(_, rows)| rows.iter().map(|(_, k)| *k)).collect();
+        for e in app.commands() {
+            if !e.key.is_empty() && e.key != "Ctrl+0" && !e.title.contains("Paste") && !e.title.contains("Import images") {
+                assert!(
+                    sheet.iter().any(|k| k.split(" / ").any(|alt| alt == e.key)),
+                    "{} shows {} which the shortcut sheet does not list",
+                    e.title,
+                    e.key
+                );
+            }
+        }
+        // Tools switch through the same App methods as their keys.
+        for (title, tool) in [("Rectangle tool", T_RECT), ("Ellipse tool", T_ELLIPSE), ("Arrow tool", T_ARROW), ("Hand tool", HAND), ("Eraser tool", ERASER), ("Text tool", T_TEXT)] {
+            let cmd = app.commands().into_iter().find(|e| e.title == title).unwrap().cmd;
+            let _ = ctx.run(RawInput::default(), |ctx| app.run_cmd(cmd, ctx, r));
+            assert_eq!(app.tool, tool, "{title}");
+        }
+        // Every other command runs without a native dialog (exports and imports open one).
+        let n = app.data.items.len();
+        for e in app.commands() {
+            if matches!(
+                e.cmd,
+                Cmd::Paste
+                    | Cmd::Dock(Act::Import)
+                    | Cmd::OpenProject(_)
+                    | Cmd::Library(library::LibCmd::ExportPng | library::LibCmd::ExportBundle | library::LibCmd::Import)
+            ) {
+                continue;
+            }
+            app.dialog = None;
+            app.ux.settings = false;
+            app.ux.help = false;
+            let _ = ctx.run(RawInput::default(), |ctx| app.run_cmd(e.cmd, ctx, r));
+        }
+        assert!(app.data.items.len() >= n, "commands never lose items silently");
+        set_theme(LIGHT);
     }
 }

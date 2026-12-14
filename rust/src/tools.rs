@@ -582,7 +582,7 @@ impl App {
         }
     }
     /// Bring the selection to the front or send it to the back.
-    fn restack(&mut self, front: bool) {
+    pub(crate) fn restack(&mut self, front: bool) {
         let (mut sel, rest): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.data.items)
             .into_iter()
             .partition(|o| self.ed.selected.contains(&o.id));
@@ -604,7 +604,7 @@ impl App {
             .clamp(0.28, max);
         (-b.center().to_vec2() * z, z)
     }
-    fn zoom_selection(&mut self, r: Rect) {
+    pub(crate) fn zoom_selection(&mut self, r: Rect) {
         let b = selection::bounds(&self.data.items, &self.ed.selected);
         if b.is_positive() {
             self.ed.goal = Some(self.framing(r, b, 2.));

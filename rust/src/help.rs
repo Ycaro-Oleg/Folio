@@ -1,9 +1,13 @@
 //! Keyboard shortcut sheet, opened with ? or F1 (or from the palette and Settings).
+//!
+//! Every row is a shortcut that works today: the board's keys live in tools.rs `shortcuts`,
+//! the app's in ux.rs `ux_shortcuts` and library.rs `keys`. The test at the bottom presses each
+//! listed key in a real egui frame and checks its effect, so the sheet cannot drift.
 use super::*;
 use theme::Btn;
 
-/// Sheet content: (section, [(action, keys)]). Keys use `+` between keycaps.
-/// Canvas tool keys come from the canvas agent's plan; keep this table in sync with canvas.rs.
+/// Sheet content: (section, [(action, keys)]). Keys use `+` between keycaps and ` / `
+/// between alternatives.
 pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Tools",
@@ -19,7 +23,10 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Text", "T"),
         ],
     ),
-    ("Create", &[("New note", "N"), ("New sketch", "S"), ("Paste image", "Ctrl+V")]),
+    (
+        "Create",
+        &[("New note", "N"), ("New sketch", "S"), ("Paste", "Ctrl+V"), ("Edit shape label", "Enter")],
+    ),
     (
         "Edit",
         &[
@@ -27,6 +34,10 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Redo", "Ctrl+Y"),
             ("Duplicate", "Ctrl+D"),
             ("Lock, unlock", "Shift+L"),
+            ("Select all", "Ctrl+A"),
+            ("Delete", "Del"),
+            ("Nudge", "icon:arrow-left+icon:arrow-right"),
+            ("Bring to front / back", "] / ["),
             ("Cancel, deselect", "Esc"),
         ],
     ),
@@ -35,8 +46,8 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Fit board", "Shift+1"),
             ("Zoom to selection", "Shift+2"),
-            ("Zoom", "Scroll"),
-            ("Pan", "Drag"),
+            ("Grid snap", "Ctrl+'"),
+            ("Interface scale", "Ctrl+= / Ctrl+-"),
         ],
     ),
     (
@@ -44,14 +55,32 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Command palette", "Ctrl+K"),
             ("In a terminal", "Ctrl+Shift+P"),
-            ("Shortcuts", "?"),
-            ("From anywhere", "F1"),
+            ("Find a project", "Ctrl+P"),
+            ("Rename project", "F2"),
+            ("Library", "Ctrl+B"),
+            ("Settings", "Ctrl+,"),
+            ("Shortcuts", "? / F1"),
         ],
     ),
+    ("Mouse", &[("Zoom", "Scroll"), ("Pan", "Space+Drag")]),
 ];
 /// Sections shown in each of the three columns.
-const COLUMNS: [&[usize]; 3] = [&[0], &[1, 2], &[3, 4]];
-const ROW: f32 = 30.;
+const COLUMNS: [&[usize]; 3] = [&[0, 1], &[2, 3], &[4, 5]];
+const HEAD: f32 = 28.;
+const GAP: f32 = 12.;
+
+/// Draws a key spec right-aligned at `right_center`: alternatives separated by a slash.
+fn spec_keys(p: &Painter, right_center: Pos2, spec: &str, th: &theme::Theme) {
+    let mut x = right_center.x;
+    for (i, alt) in spec.split(" / ").collect::<Vec<_>>().into_iter().rev().enumerate() {
+        if i > 0 {
+            let r = label(p, pos2(x - 4., right_center.y), Align2::RIGHT_CENTER, "/", 12., th.faint, false);
+            x = r.left() - 4.;
+        }
+        let r = keys(p, pos2(x, right_center.y), &split_keys(alt), th);
+        x = r.left();
+    }
+}
 
 impl App {
     pub(crate) fn help_ui(&mut self, ctx: &Context, r: Rect) {
@@ -62,16 +91,19 @@ impl App {
             ctx.layer_painter(LayerId::new(Order::Middle, Id::new("help-veil")))
                 .rect_filled(r, 0, fade(th.veil, 0.85 * veil));
         }
-        let col_w = ((r.width() - 48. - 56. - 48.) / 3.).min(214.);
-        let col_h = |c: &[usize]| {
-            c.iter()
-                .map(|&s| 30. + SHORTCUTS[s].1.len() as f32 * ROW)
-                .sum::<f32>()
-                + 14. * c.len().saturating_sub(1) as f32
-        };
-        let body = COLUMNS.iter().map(|c| col_h(c)).fold(0., f32::max);
+        let col_w = ((r.width() - 48. - 56. - 48.) / 3.).min(232.);
+        let rows_in = |c: &[usize]| c.iter().map(|&s| SHORTCUTS[s].1.len()).sum::<usize>() as f32;
+        let heads_in = |c: &[usize]| c.len() as f32 * HEAD + GAP * c.len().saturating_sub(1) as f32;
+        // Rows shrink a little on short windows so the whole sheet stays on screen.
+        let fixed = 92. + 26.;
+        let row = COLUMNS
+            .iter()
+            .map(|c| (r.height() - 24. - fixed - heads_in(c)) / rows_in(c).max(1.))
+            .fold(30., f32::min)
+            .clamp(22., 30.);
+        let body = COLUMNS.iter().map(|c| heads_in(c) + rows_in(c) * row).fold(0., f32::max);
         let w = col_w * 3. + 48. + 56.;
-        let h = 92. + body + 30.;
+        let h = fixed + body;
         let rect = Rect::from_center_size(r.center(), vec2(w, h));
         if open {
             if ctx.input(|i| i.pointer.any_pressed())
@@ -104,15 +136,16 @@ impl App {
                     let k1 = keycap(&p, pos2(sub.right() + 6., sub.center().y), "?", &th);
                     let or = label(&p, pos2(k1.right() + 6., sub.center().y), Align2::LEFT_CENTER, "or", 13., th.muted, false);
                     let k2 = keycap(&p, pos2(or.right() + 6., sub.center().y), "F1", &th);
-                    label(
+                    let any = label(
                         &p,
                         pos2(k2.right() + 6., sub.center().y),
                         Align2::LEFT_CENTER,
-                        "anytime.",
+                        "anytime. Every command is also in",
                         13.,
                         th.muted,
                         false,
                     );
+                    keys(&p, pos2(any.right() + 6. + keys_width(ctx, &["Ctrl", "K"]), sub.center().y), &["Ctrl", "K"], &th);
                     close = Btn::icon("x")
                         .tip("Close")
                         .key("Esc")
@@ -126,23 +159,27 @@ impl App {
                     );
                     for (c, sections) in COLUMNS.iter().enumerate() {
                         let x = rect.left() + 28. + c as f32 * (col_w + 24.);
-                        let mut y = rect.top() + 100.;
-                        for &s in sections.iter() {
-                            let (name, rows) = SHORTCUTS[s];
-                            label(&p, pos2(x, y + 6.), Align2::LEFT_CENTER, &name.to_uppercase(), 11., th.faint, true);
-                            y += 30.;
-                            for (what, k) in rows.iter() {
-                                let cy = y + ROW / 2. - 3.;
-                                text(&p, pos2(x, cy), what, 13.5, th.ink, false);
-                                keys(&p, pos2(x + col_w, cy), &split_keys(k), &th);
-                                y += ROW;
+                        let mut y = rect.top() + 98.;
+                        for (n, &s) in sections.iter().enumerate() {
+                            if n > 0 {
+                                y += GAP;
                             }
-                            y += 14.;
+                            let (name, rows) = SHORTCUTS[s];
+                            label(&p, pos2(x, y + 8.), Align2::LEFT_CENTER, &name.to_uppercase(), 11., th.muted, true);
+                            y += HEAD;
+                            for (what, k) in rows.iter() {
+                                let cy = y + row / 2. - 2.;
+                                let room = col_w - keys_width(ctx, &split_keys(k)) - 12.;
+                                let shown = chrome::fit_text(ctx, what, 13.5, false, room.max(40.));
+                                text(&p, pos2(x, cy), &shown, 13.5, th.ink, false);
+                                spec_keys(&p, pos2(x + col_w, cy), k, &th);
+                                y += row;
+                            }
                         }
                         if c > 0 {
                             let lx = x - 12.;
                             p.line_segment(
-                                [pos2(lx, rect.top() + 100.), pos2(lx, rect.bottom() - 26.)],
+                                [pos2(lx, rect.top() + 98.), pos2(lx, rect.bottom() - 22.)],
                                 (1., th.line_soft),
                             );
                         }
@@ -161,6 +198,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::*;
+
     #[test]
     fn sheet_lists_every_section_once() {
         let mut seen: Vec<usize> = COLUMNS.iter().flat_map(|c| c.iter().copied()).collect();
@@ -172,5 +211,223 @@ mod tests {
                 "missing {k}"
             );
         }
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Vec<Event> {
+        // Press and release, so the next case does not see a held key as a repeat.
+        [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec()
+    }
+    /// Parses one key alternative of the sheet ("Ctrl+Shift+P", "Shift+1", "F2", "?").
+    fn chord(spec: &str) -> Vec<Event> {
+        if spec == "?" {
+            return vec![Event::Text("?".into())];
+        }
+        let mut m = Modifiers::NONE;
+        let mut key = None;
+        for part in split_keys(spec) {
+            match part {
+                "Ctrl" => {
+                    m.ctrl = true;
+                    m.command = true;
+                }
+                "Shift" => m.shift = true,
+                "Del" => key = Some(Key::Delete),
+                "Esc" => key = Some(Key::Escape),
+                "'" => key = Some(Key::Quote),
+                "," => key = Some(Key::Comma),
+                "=" => key = Some(Key::Equals),
+                "-" => key = Some(Key::Minus),
+                "[" => key = Some(Key::OpenBracket),
+                "]" => key = Some(Key::CloseBracket),
+                k => key = Some(Key::from_name(k).unwrap_or_else(|| panic!("unknown key {k}"))),
+            }
+        }
+        press(key.expect("a key"), m)
+    }
+
+    /// Presses every keyboard shortcut on the sheet in a real frame and checks its effect.
+    #[test]
+    fn every_listed_shortcut_works() {
+        let ctx = Context::default();
+        let r = rr(0., 0., 1220., 770.);
+        let fresh = || {
+            let mut a = crate::test_app(&ctx);
+            a.data.library.hidden = true;
+            crate::test_frame(&ctx, &mut a, r, vec![]);
+            a
+        };
+        let run = |a: &mut App, ev: Vec<Event>| {
+            crate::test_frame(&ctx, a, r, ev);
+            crate::test_frame(&ctx, a, r, vec![]);
+        };
+        let notes = |a: &App| a.data.items.iter().filter(|o| o.kind == NOTE).count();
+        let mut checked = 0;
+        for (section, rows) in SHORTCUTS {
+            for (what, spec) in rows.iter() {
+                if *section == "Mouse" || spec.starts_with("icon:") {
+                    continue; // Pointer gestures and nudge (arrows) are covered by board tests.
+                }
+                for alt in spec.split(" / ") {
+                    let mut a = fresh();
+                    let ok = match (*what, alt) {
+                        ("Select", k) | ("Hand", k) | ("Pen", k) | ("Eraser", k) | ("Link", k) | ("Rectangle", k)
+                        | ("Ellipse", k) | ("Arrow", k) | ("Text", k) => {
+                            a.tool = if k == "V" { PEN } else { SELECT };
+                            run(&mut a, chord(k));
+                            let want = match k {
+                                "V" => SELECT,
+                                "H" => HAND,
+                                "P" => PEN,
+                                "E" => ERASER,
+                                "L" => LINK,
+                                "R" => T_RECT,
+                                "O" => T_ELLIPSE,
+                                "A" => T_ARROW,
+                                _ => T_TEXT,
+                            };
+                            a.tool == want
+                        }
+                        ("New note", k) => {
+                            let n = notes(&a);
+                            run(&mut a, chord(k));
+                            notes(&a) == n + 1
+                        }
+                        ("New sketch", k) => {
+                            let n = a.data.items.iter().filter(|o| o.kind == SKETCH).count();
+                            run(&mut a, chord(k));
+                            a.data.items.iter().filter(|o| o.kind == SKETCH).count() == n + 1
+                        }
+                        ("Paste", _) => {
+                            // Ctrl+V arrives from the OS as a Paste event: text becomes a label.
+                            let n = a.data.items.len();
+                            run(&mut a, vec![Event::Paste("A pasted line".into())]);
+                            a.data.items.len() == n + 1
+                        }
+                        ("Edit shape label", k) => {
+                            run(&mut a, chord("R"));
+                            let mut shape = Item::new(900, crate::model::RECT, 0., 0., String::new());
+                            shape.w = 120.;
+                            shape.h = 80.;
+                            a.data.items.push(shape);
+                            a.ed.selected = vec![900];
+                            a.tool = SELECT;
+                            run(&mut a, chord(k));
+                            a.ed.editing == Some(900)
+                        }
+                        // A new note takes text focus, so undo and redo use a deletion instead.
+                        ("Undo", k) => {
+                            let n = notes(&a);
+                            a.ed.selected = vec![a.data.items.iter().find(|o| o.kind == NOTE).unwrap().id];
+                            run(&mut a, chord("Del"));
+                            run(&mut a, chord(k));
+                            notes(&a) == n
+                        }
+                        ("Redo", k) => {
+                            let n = notes(&a);
+                            a.ed.selected = vec![a.data.items.iter().find(|o| o.kind == NOTE).unwrap().id];
+                            run(&mut a, chord("Del"));
+                            run(&mut a, chord("Ctrl+Z"));
+                            run(&mut a, chord(k));
+                            notes(&a) == n - 1
+                        }
+                        ("Duplicate", k) => {
+                            let id = a.data.items.iter().find(|o| o.kind == NOTE).map(|o| o.id).unwrap();
+                            a.ed.selected = vec![id];
+                            let n = notes(&a);
+                            run(&mut a, chord(k));
+                            notes(&a) == n + 1
+                        }
+                        ("Lock, unlock", k) => {
+                            let id = a.data.items.iter().find(|o| o.kind == NOTE).map(|o| o.id).unwrap();
+                            a.ed.selected = vec![id];
+                            run(&mut a, chord(k));
+                            let locked = a.data.items.iter().any(|o| o.id == id && o.locked);
+                            run(&mut a, chord(k));
+                            locked && a.data.items.iter().any(|o| o.id == id && !o.locked)
+                        }
+                        ("Select all", k) => {
+                            run(&mut a, chord(k));
+                            !a.data.items.is_empty() && a.ed.selected.len() == a.data.items.len()
+                        }
+                        ("Delete", k) => {
+                            let id = a.data.items.iter().find(|o| o.kind == NOTE).map(|o| o.id).unwrap();
+                            a.ed.selected = vec![id];
+                            run(&mut a, chord(k));
+                            !a.data.items.iter().any(|o| o.id == id)
+                        }
+                        ("Bring to front / back", k) => {
+                            let first = a.data.items.iter().find(|o| o.kind >= SKETCH).map(|o| o.id).unwrap();
+                            let last = a.data.items.iter().rev().find(|o| o.kind >= SKETCH).map(|o| o.id).unwrap();
+                            let pick = if k == "]" { first } else { last };
+                            a.ed.selected = vec![pick];
+                            run(&mut a, chord(k));
+                            let pos = a.data.items.iter().position(|o| o.id == pick).unwrap();
+                            if k == "]" { pos == a.data.items.len() - 1 } else { pos == 0 }
+                        }
+                        ("Cancel, deselect", k) => {
+                            let id = a.data.items[0].id;
+                            a.ed.selected = vec![id];
+                            run(&mut a, chord(k));
+                            a.ed.selected.is_empty()
+                        }
+                        ("Fit board", k) | ("Zoom to selection", k) => {
+                            a.zoom_to(1.9);
+                            a.pan += vec2(900., -700.);
+                            a.ed.goal = None;
+                            if *what == "Zoom to selection" {
+                                a.ed.selected = vec![a.data.items[0].id];
+                            }
+                            run(&mut a, chord(k));
+                            a.ed.goal.is_some() || (a.z - 1.9).abs() > 0.01
+                        }
+                        ("Grid snap", k) => {
+                            let before = a.ed.grid;
+                            run(&mut a, chord(k));
+                            a.ed.grid != before
+                        }
+                        ("Interface scale", k) => {
+                            run(&mut a, chord(k));
+                            let want = if k == "Ctrl+=" { 1.1 } else { 0.9 };
+                            (a.ux.prefs.scale - want).abs() < 0.001
+                        }
+                        ("Command palette", k) | ("In a terminal", k) => {
+                            run(&mut a, chord(k));
+                            a.ux.palette.open
+                        }
+                        ("Find a project", k) => {
+                            a.data.library.hidden = false;
+                            run(&mut a, vec![]);
+                            run(&mut a, chord(k));
+                            ctx.memory(|m| m.has_focus(Id::new("library-search")))
+                        }
+                        ("Rename project", k) => {
+                            a.data.library.hidden = false;
+                            run(&mut a, vec![]);
+                            run(&mut a, chord(k));
+                            a.lib.renaming()
+                        }
+                        ("Library", k) => {
+                            let before = a.data.library.hidden;
+                            run(&mut a, chord(k));
+                            a.data.library.hidden != before
+                        }
+                        ("Settings", k) => {
+                            run(&mut a, chord(k));
+                            a.ux.settings
+                        }
+                        ("Shortcuts", k) => {
+                            run(&mut a, chord(k));
+                            a.ux.help
+                        }
+                        other => panic!("no check for {other:?}: add one when adding a row"),
+                    };
+                    assert!(ok, "{what} ({alt}) did not work");
+                    checked += 1;
+                    // Leave text focus and overlays behind for the next case.
+                    ctx.memory_mut(|m| m.stop_text_input());
+                }
+            }
+        }
+        assert!(checked >= 30, "only {checked} shortcuts checked");
     }
 }

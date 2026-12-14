@@ -86,9 +86,9 @@ struct App {
     ux: ux::Ux,
 }
 impl eframe::App for App {
-    /// Capture modes can script the pointer (see ux.rs `capture_input`).
+    /// Keyboard focus moves (Tab, arrows) and scripted capture pointers (see ux.rs `input_hook`).
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
-        self.capture_input(raw);
+        self.input_hook(raw);
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let time = ctx.input(|i| i.time);
@@ -156,7 +156,7 @@ impl eframe::App for App {
                 if let Err(e) = t.keyboard(ctx) {
                     self.notice = e;
                 }
-            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            } else if !self.ux.esc_taken && ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.reset();
             }
         }
@@ -253,6 +253,9 @@ fn main() -> eframe::Result {
                     | "connect"
                     | "connect-link"
                     | "connect-edit"
+                    | "focus"
+                    | "scale"
+                    | "whatsnew"
             )
         })
         .unwrap_or_default();
@@ -572,12 +575,14 @@ pub(crate) fn test_app(ctx: &Context) -> App {
 /// Runs one frame through the same pipeline as `update()` (minus terminals and persistence).
 #[cfg(test)]
 pub(crate) fn test_frame(ctx: &Context, a: &mut App, r: Rect, events: Vec<Event>) {
+    let mut raw = RawInput {
+        screen_rect: Some(r),
+        events,
+        ..Default::default()
+    };
+    a.input_hook(&mut raw);
     let _ = ctx.run(
-        RawInput {
-            screen_rect: Some(r),
-            events,
-            ..Default::default()
-        },
+        raw,
         |ctx| {
             a.ux_begin(ctx, r);
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
