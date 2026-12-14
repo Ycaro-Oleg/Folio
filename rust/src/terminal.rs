@@ -100,6 +100,8 @@ impl Selection {
 }
 pub struct Terminal {
     pub bridge: Option<crate::agent::Bridge>,
+    /// Claude's conversation id for this session, when Folio chose or resumed it.
+    pub session: String,
     /// Provider index: 0 Claude, 1 Codex, 2 Gemini, 3 shell.
     pub kind: usize,
     pub linux: bool,
@@ -147,6 +149,18 @@ impl Terminal {
         version: bool,
         startup: &str,
     ) -> Result<Self, String> {
+        Self::launch(k, folder, ctx, version, startup, &[])
+    }
+    /// Starts a session with `extra` arguments after the program (for agents, such as the
+    /// flags that continue the last conversation or name a new one).
+    pub fn launch(
+        k: usize,
+        folder: &Path,
+        ctx: Context,
+        version: bool,
+        startup: &str,
+        extra: &[String],
+    ) -> Result<Self, String> {
         let linux = crate::workspace::split(&folder.to_string_lossy());
         if !folder.is_dir() {
             return Err("Choose an existing working directory".into());
@@ -182,6 +196,21 @@ impl Terminal {
         };
         if k == 3 && linux.is_none() && !startup.is_empty() {
             args.extend(["-NoExit".into(), "-Command".into(), startup.into()]);
+        }
+        // Claude conversations get an id Folio knows, so Continue can find this pane's own
+        // conversation even when several Claude panes share a folder.
+        let mut session = String::new();
+        if k < 3 && !version {
+            args.extend(extra.iter().map(PathBuf::from));
+            let after = |flag: &str| extra.iter().position(|a| a == flag).and_then(|i| extra.get(i + 1)).cloned();
+            if k == 0 {
+                if let Some(id) = after("--resume").or_else(|| after("--session-id")) {
+                    session = id;
+                } else if !extra.iter().any(|a| a == "--continue") {
+                    session = crate::crew::new_uuid();
+                    args.extend(["--session-id".into(), PathBuf::from(&session)]);
+                }
+            }
         }
         if !exe.exists() {
             return Err(format!("Missing {}", exe.display()));
@@ -284,6 +313,7 @@ impl Terminal {
         });
         Ok(Self {
             bridge,
+            session,
             kind: k.min(3),
             linux: linux.is_some(),
             proc: Some(Proc {
@@ -349,6 +379,10 @@ impl Terminal {
     }
     /// Routes this frame's keyboard events to the session.
     pub fn keyboard(&self, ctx: &Context) -> Result<(), String> {
+        // Typing into a message draft on an approval card stays in the card.
+        if ctx.memory(|m| m.has_focus(crate::relay::edit_id())) {
+            return Ok(());
+        }
         let app = self.parser.lock().unwrap().screen().application_cursor();
         let shift = ctx.input(|i| i.modifiers.shift);
         for e in ctx.input(|i| i.events.clone()) {
@@ -518,6 +552,31 @@ impl Terminal {
     }
     pub fn visible_text(&self) -> String {
         self.parser.lock().unwrap().screen().contents()
+    }
+    /// The live screen as plain text (never the scrolled-back view), trailing blank rows and
+    /// line ends trimmed. What a linked agent reads.
+    pub fn screen_text(&self) -> String {
+        let mut p = self.parser.lock().unwrap();
+        let offset = p.screen().scrollback();
+        p.set_scrollback(0);
+        let (_, cols) = p.screen().size();
+        let mut rows: Vec<String> = p.screen().rows(0, cols).map(|l| l.trim_end().to_string()).collect();
+        p.set_scrollback(offset);
+        while rows.last().is_some_and(|l| l.is_empty()) {
+            rows.pop();
+        }
+        while rows.first().is_some_and(|l| l.is_empty()) {
+            rows.remove(0);
+        }
+        rows.join("\n")
+    }
+    /// Time since the program last printed, or None before its first output.
+    pub fn quiet(&self) -> Option<Duration> {
+        self.activity.lock().unwrap().last.map(|l| l.elapsed())
+    }
+    /// The program asked for bracketed paste, so pasted line breaks stay in one message.
+    pub fn bracketed(&self) -> bool {
+        self.parser.lock().unwrap().screen().bracketed_paste()
     }
     /// Paints the screen without interaction, scaled to fit `r`. Used while linking.
     pub fn paint(&mut self, p: &Painter, r: Rect, z: f32, focus: bool, _scroll: f32) {
@@ -711,7 +770,7 @@ impl Terminal {
                 .map(|t| t.elapsed())
                 .unwrap_or_default();
             // Blink for a while after activity, then hold steady so the board can idle.
-            if crate::crew::reduced_motion() || still > Duration::from_secs(12) {
+            if crate::motion::reduced_motion(&ctx) || still > Duration::from_secs(12) {
                 Cursor::Block
             } else {
                 let phase = still.as_millis() % 1060;
@@ -1262,10 +1321,15 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
 #[derive(Default)]
 pub struct PaneEvents {
     pub clicked: bool,
+    /// Start a session (fresh, or continuing when `resume` is set).
     pub restart: bool,
+    /// The person chose to continue the last conversation.
+    pub resume: bool,
 }
 /// Draws a terminal pane body: the live session when there is one, plus a restart overlay
-/// once it exited or before it was started in this run.
+/// once it exited or before it was started in this run. `resume` offers Continue last
+/// conversation beside New session, for agents with a conversation to go back to.
+#[allow(clippy::too_many_arguments)]
 pub fn pane(
     ui: &mut Ui,
     p: &Painter,
@@ -1276,6 +1340,7 @@ pub fn pane(
     scale: f32,
     focus: bool,
     wheel: bool,
+    resume: bool,
 ) -> PaneEvents {
     let mut ev = PaneEvents::default();
     let inner = body.shrink(11. * z);
@@ -1295,11 +1360,13 @@ pub fn pane(
             None
         }
     };
-    ev.restart = overlay(ui, p, body, z, exited, id);
+    (ev.restart, ev.resume) = overlay(ui, p, body, z, exited, id, resume);
     ev
 }
 /// Exit banner with a restart button, or the start prompt for a session not running yet.
-fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u32>>, id: u64) -> bool {
+/// With `resume`, both offer Continue last conversation first and New session beside it.
+/// Returns (start a session, continue the last conversation).
+fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u32>>, id: u64, resume: bool) -> (bool, bool) {
     let s = z.clamp(0.55, 1.4);
     let (title, detail, label, icon) = match exited {
         Some(code) => {
@@ -1311,6 +1378,12 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
             };
             ("Session ended", detail, "Restart session", "rotate-ccw")
         }
+        None if resume => (
+            "Not running",
+            "Pick up the last conversation or start a new one".to_string(),
+            "Start session",
+            "play",
+        ),
         None => (
             "Not running",
             "Sessions do not resume after Folio restarts".to_string(),
@@ -1333,45 +1406,87 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
     }
     let bad = matches!(exited, Some(Some(c)) if c != 0 && c != 0xC000_013A);
     let dot = if bad { Color32::from_rgb(246, 119, 103) } else { Color32::from_rgb(152, 156, 145) };
-    let (text_at, button) = if exited.is_some() {
-        (
-            band.left_center() + vec2(18. * s, 0.),
-            Rect::from_min_size(
-                pos2(band.right() - 170. * s, band.center().y - 17. * s),
-                vec2(156. * s, 34. * s),
-            ),
-        )
+    // Two choices: Continue (primary) and New session. Labels shorten in narrow panes.
+    let wide = band.width() >= 600. * s;
+    let (go_label, go_w, new_label, new_w) = if wide {
+        ("Continue last conversation", 236., "New session", 132.)
+    } else {
+        ("Continue", 118., "New session", 132.)
+    };
+    let (text_at, button, second) = if exited.is_some() {
+        let primary = Rect::from_min_size(
+            pos2(band.right() - 14. * s - if resume { go_w } else { 156. } * s, band.center().y - 17. * s),
+            vec2(if resume { go_w } else { 156. } * s, 34. * s),
+        );
+        let second = Rect::from_min_size(pos2(primary.left() - 8. * s - new_w * s, primary.top()), vec2(new_w * s, 34. * s));
+        (band.left_center() + vec2(18. * s, 0.), primary, second)
+    } else if resume {
+        let total = (go_w + 8. + new_w) * s;
+        let y = band.center().y + 16. * s;
+        let primary = Rect::from_min_size(pos2(band.center().x - total / 2., y - 18. * s), vec2(go_w * s, 36. * s));
+        let second = Rect::from_min_size(pos2(primary.right() + 8. * s, y - 18. * s), vec2(new_w * s, 36. * s));
+        (band.center() - vec2(0., 34. * s), primary, second)
     } else {
         (
             band.center() - vec2(0., 34. * s),
             Rect::from_center_size(band.center() + vec2(0., 16. * s), vec2(150. * s, 36. * s)),
+            Rect::NOTHING,
         )
+    };
+    let room = if resume && exited.is_some() { second.left() - text_at.x - 26. * s } else { f32::INFINITY };
+    let fit = |t: &str, size: f32| -> String {
+        let chars = (room / (size * 0.52)) as usize;
+        if room.is_finite() { crate::library::short(t, chars.max(4)) } else { t.to_string() }
     };
     if exited.is_some() {
         p.circle_filled(text_at + vec2(4. * s, -8. * s), 4. * s, dot);
-        p.text(text_at + vec2(16. * s, -8. * s), Align2::LEFT_CENTER, title, FontId::new(14. * s, FontFamily::Name("bold".into())), FG);
-        p.text(text_at + vec2(16. * s, 11. * s), Align2::LEFT_CENTER, detail, FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
+        p.text(text_at + vec2(16. * s, -8. * s), Align2::LEFT_CENTER, fit(title, 14. * s), FontId::new(14. * s, FontFamily::Name("bold".into())), FG);
+        p.text(text_at + vec2(16. * s, 11. * s), Align2::LEFT_CENTER, fit(&detail, 12. * s), FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
     } else {
         p.text(text_at - vec2(0., 10. * s), Align2::CENTER_CENTER, title, FontId::new(15. * s, FontFamily::Name("bold".into())), FG);
         p.text(text_at + vec2(0., 12. * s), Align2::CENTER_CENTER, detail, FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
     }
-    dark_button(ui, p, button, icon, label, Id::new(("term-restart", id)), s)
+    if !resume {
+        return (dark_button(ui, p, button, icon, label, Id::new(("term-restart", id)), s), false);
+    }
+    let fresh = dark_ghost(ui, p, second, "plus", new_label, Id::new(("term-new", id)), s);
+    let cont = dark_button(ui, p, button, "history", go_label, Id::new(("term-continue", id)), s);
+    (fresh || cont, cont)
 }
 /// A button for the dark terminal surface with hover, press and focus feedback.
 pub fn dark_button(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32) -> bool {
+    dark_tone(ui, p, r, icon, label, id, s, true)
+}
+/// The quieter choice beside [`dark_button`]: an outline that fills on hover.
+pub fn dark_ghost(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32) -> bool {
+    dark_tone(ui, p, r, icon, label, id, s, false)
+}
+#[allow(clippy::too_many_arguments)]
+fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32, primary: bool) -> bool {
     let res = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let hover = ui.ctx().animate_bool_with_time(id.with("h"), res.hovered(), 0.11);
-    let down = ui.ctx().animate_bool_with_time(id.with("d"), res.is_pointer_button_down_on(), 0.07);
+    let hover = crate::motion::fade(ui.ctx(), id.with("h"), res.hovered(), 0.11);
+    let down = crate::motion::fade(ui.ctx(), id.with("d"), res.is_pointer_button_down_on(), 0.07);
     let r = r.shrink(down * 1.5);
-    p.rect_filled(r, 9. * s, Color32::from_rgb(29, 94, 73).gamma_multiply(0.85 + 0.15 * hover));
-    p.rect_filled(r, 9. * s, Color32::from_white_alpha((hover * 22.) as u8));
+    let th = crate::theme::t();
+    let ink = if primary {
+        // The theme accent: forest green with cream text on Paper, mint with dark text at night.
+        p.rect_filled(r, 9. * s, crate::theme::mix(th.accent, th.accent_hover, hover));
+        th.accent_ink
+    } else {
+        p.rect_filled(r, 9. * s, Color32::from_white_alpha((10. + hover * 16.) as u8));
+        p.rect_stroke(r, 9. * s, (1., Color32::from_white_alpha((40. + hover * 30.) as u8)), StrokeKind::Inside);
+        FG
+    };
     if res.has_focus() {
         p.rect_stroke(r.expand(2.), 11. * s, (1.5, CURSOR), StrokeKind::Outside);
     }
-    crate::theme::icon(p, r.left_center() + vec2(20. * s, 0.), icon, 15. * s, FG);
-    p.text(r.left_center() + vec2(36. * s, 0.), Align2::LEFT_CENTER, label, FontId::new(14. * s, FontFamily::Name("bold".into())), FG);
+    let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), FontId::new(14. * s, FontFamily::Name("bold".into())), FG).size().x);
+    // Center icon and label together.
+    let x = r.center().x - (w + 22. * s) / 2.;
+    crate::theme::icon(p, pos2(x + 8. * s, r.center().y), icon, 15. * s, ink);
+    p.text(pos2(x + 22. * s, r.center().y), Align2::LEFT_CENTER, label, FontId::new(14. * s, FontFamily::Name("bold".into())), ink);
     res.clicked()
 }
 #[cfg(test)]
@@ -1469,7 +1584,11 @@ mod tests {
 }
 /// One egui pass over a pane, routing keyboard events like the board does.
 #[cfg(test)]
-fn pane_frame(ctx: &Context, mut t: Option<&mut Terminal>, events: Vec<Event>) -> (PaneEvents, FullOutput) {
+fn pane_frame(ctx: &Context, t: Option<&mut Terminal>, events: Vec<Event>) -> (PaneEvents, FullOutput) {
+    pane_frame_with(ctx, t, events, false)
+}
+#[cfg(test)]
+fn pane_frame_with(ctx: &Context, mut t: Option<&mut Terminal>, events: Vec<Event>, resume: bool) -> (PaneEvents, FullOutput) {
     let mut ev = PaneEvents::default();
     let out = ctx.run(
         RawInput {
@@ -1481,7 +1600,7 @@ fn pane_frame(ctx: &Context, mut t: Option<&mut Terminal>, events: Vec<Event>) -
             CentralPanel::default().show(ctx, |ui| {
                 let p = ui.painter().clone();
                 let body = Rect::from_min_size(pos2(20., 20.), vec2(640., 360.));
-                ev = pane(ui, &p, t.as_deref_mut(), 7, body, 1., 1., true, true);
+                ev = pane(ui, &p, t.as_deref_mut(), 7, body, 1., 1., true, true, resume);
             });
             if let Some(t) = t.as_deref() {
                 if !t.ended {
@@ -1559,7 +1678,41 @@ fn pane_selects_copies_and_restarts() {
     pane_frame(&ctx, None, vec![Event::PointerMoved(center)]);
     pane_frame(&ctx, None, vec![press(center, true)]);
     let (ev, _) = pane_frame(&ctx, None, vec![press(center, false)]);
-    assert!(ev.restart);
+    assert!(ev.restart && !ev.resume);
+    // Agents with a conversation to go back to offer Continue first, New session beside it.
+    // The pane is 640 wide: Continue last conversation (236) then New session (132), centered.
+    let click = |at: Pos2| {
+        pane_frame_with(&ctx, None, vec![Event::PointerMoved(at)], true);
+        pane_frame_with(&ctx, None, vec![press(at, true)], true);
+        pane_frame_with(&ctx, None, vec![press(at, false)], true).0
+    };
+    let left = 340. - (236. + 8. + 132.) / 2.;
+    let ev = click(pos2(left + 118., 216.));
+    assert!(ev.restart && ev.resume, "Continue");
+    let ev = click(pos2(left + 236. + 8. + 66., 216.));
+    assert!(ev.restart && !ev.resume, "New session");
+    // Same choice on the exit band: Continue at the right edge, New session to its left.
+    let mut t = Terminal::open(3, Path::new(root()), ctx.clone(), false, "").unwrap();
+    t.kill();
+    for _ in 0..40 {
+        if t.ended {
+            break;
+        }
+        t.status();
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(t.ended);
+    let y = 380. - 1. - 32.;
+    let mut at = |x: f32| {
+        pane_frame_with(&ctx, Some(&mut t), vec![Event::PointerMoved(pos2(x, y))], true);
+        pane_frame_with(&ctx, Some(&mut t), vec![press(pos2(x, y), true)], true);
+        pane_frame_with(&ctx, Some(&mut t), vec![press(pos2(x, y), false)], true).0
+    };
+    let right = 660. - 1. - 14.;
+    let ev = at(right - 118.);
+    assert!(ev.restart && ev.resume);
+    let ev = at(right - 236. - 8. - 66.);
+    assert!(ev.restart && !ev.resume);
 }
 #[cfg(test)]
 #[test]

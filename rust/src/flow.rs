@@ -1,8 +1,16 @@
 //! Communication visibility: handoff records, particles that travel along links when context
-//! moves, the arrival glow on the receiving agent, the review highlight for agent edits and
-//! the handoff history popover in the agent header.
+//! or a message moves, the arrival glow on the receiving agent, the review highlight for agent
+//! edits and the handoff history popover in the agent header.
 use super::*;
-use crate::crew::{reduced_motion, unix_now, Crew, PROVIDER_COLOR};
+use crate::crew::{provider_color, unix_now, Crew};
+
+/// Handoff kinds. Context is linked board content sent to the agent (or, when outgoing, an
+/// agent board edit); the others are agent-to-agent exchanges over a link.
+pub const CONTEXT: u8 = 0;
+/// The agent read a linked agent's screen.
+pub const READ: u8 = 2;
+/// A message between two linked agents, approved by the user.
+pub const MESSAGE: u8 = 3;
 
 /// One exchange between the board and an agent.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -21,6 +29,9 @@ pub struct Handoff {
     pub summary: String,
     #[serde(default)]
     pub task: String,
+    /// [`CONTEXT`], [`READ`] or [`MESSAGE`].
+    #[serde(default)]
+    pub kind: u8,
 }
 /// A particle path between two items.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +49,8 @@ pub struct Flow {
     pub start: f64,
     pub agent: u64,
     pub outgoing: bool,
+    /// Particle color; None uses the context spark or the agent's provider color.
+    pub color: Option<Color32>,
 }
 /// Seconds one particle takes to travel a link.
 const TRAVEL: f32 = 0.62;
@@ -45,7 +58,14 @@ const TRAVEL: f32 = 0.62;
 const HOP: f32 = 0.26;
 /// Seconds the arrival glow lasts.
 const GLOW: f32 = 0.45;
-const SPARK: Color32 = Color32::from_rgb(222, 150, 38);
+/// Context particles: a warm amber that reads on Paper and Night paper alike.
+fn spark() -> Color32 {
+    if t().dark {
+        Color32::from_rgb(236, 176, 74)
+    } else {
+        Color32::from_rgb(222, 150, 38)
+    }
+}
 impl Flow {
     fn length(&self) -> f32 {
         self.edges.iter().map(|e| e.delay).fold(0., f32::max) + TRAVEL + GLOW
@@ -99,7 +119,7 @@ pub fn context_edges(book: &Book, agent: u64) -> Vec<Edge> {
 pub fn start_context(crew: &mut Crew, book: &Book, agent: u64, time: f64) {
     let edges = context_edges(book, agent);
     if !edges.is_empty() {
-        crew.flows.push(Flow { edges, start: time, agent, outgoing: false });
+        crew.flows.push(Flow { edges, start: time, agent, outgoing: false, color: None });
     }
 }
 /// Records a context handoff to `agent` and animates it along the links.
@@ -137,6 +157,7 @@ pub fn context_sent(crew: &mut Crew, book: &Book, agent: u64, task: &str, time: 
         names,
         summary,
         task: library::short(task.trim(), 160),
+        kind: CONTEXT,
     });
     start_context(crew, book, agent, time);
 }
@@ -162,9 +183,10 @@ pub fn board_edited(crew: &mut Crew, agent: u64, touched: &[u64], summary: Strin
         names: vec![],
         summary,
         task: String::new(),
+        kind: CONTEXT,
     });
     if !edges.is_empty() {
-        crew.flows.push(Flow { edges, start: time, agent, outgoing: true });
+        crew.flows.push(Flow { edges, start: time, agent, outgoing: true, color: None });
     }
 }
 /// The link curve drawn by `canvas::connect`, sampled at `t` in 0..=1 from `a` to `b`.
@@ -200,18 +222,21 @@ fn along(e: &Edge, rects: &HashMap<u64, Rect>, u: f32) -> Option<Pos2> {
 }
 /// Draws flows, arrival glows and review highlights above the items. Call after items.
 pub fn overlay(p: &Painter, crew: &mut Crew, rects: &HashMap<u64, Rect>, kinds: &HashMap<u64, usize>, z: f32, now: f64) {
-    let calm = reduced_motion();
+    let calm = motion::reduced_motion(p.ctx());
+    let spark = spark();
+    let center = t().raised;
+    crate::relay::link_badges(p, crew, rects, z);
     // Particles keep a readable size when the board is zoomed out.
     let dot = z.max(0.7);
     crew.flows.retain(|f| crew.freeze.is_some() || ((now - f.start) as f32) < f.length() + 0.1);
     let mut animating = false;
     for f in &crew.flows {
         let elapsed = crew.freeze.unwrap_or(now - f.start) as f32;
-        let tint = if f.outgoing {
-            PROVIDER_COLOR[kinds.get(&f.agent).copied().unwrap_or(0).min(3)]
+        let tint = f.color.unwrap_or(if f.outgoing {
+            provider_color(kinds.get(&f.agent).copied().unwrap_or(0).min(3))
         } else {
-            SPARK
-        };
+            spark
+        });
         for e in &f.edges {
             let local = (elapsed - e.delay) / TRAVEL;
             if calm {
@@ -219,6 +244,10 @@ pub fn overlay(p: &Painter, crew: &mut Crew, rects: &HashMap<u64, Rect>, kinds: 
                 if elapsed < f.length() {
                     let pts: Vec<Pos2> = (0..=24).filter_map(|i| along(e, rects, i as f32 / 24.)).collect();
                     p.add(Shape::line(pts, (4. * z, tint.gamma_multiply(0.55))));
+                    if crew.freeze.is_none() {
+                        // One repaint when the path should go dark again.
+                        p.ctx().request_repaint_after(std::time::Duration::from_secs_f32(f.length() - elapsed + 0.05));
+                    }
                 }
                 continue;
             }
@@ -243,7 +272,7 @@ pub fn overlay(p: &Painter, crew: &mut Crew, rects: &HashMap<u64, Rect>, kinds: 
                         p.circle_filled(at, (r + 5.) * dot, tint.gamma_multiply(0.18));
                         p.circle_filled(at, r * dot, tint);
                         if lag == 0. {
-                            p.circle_filled(at, r * 0.42 * dot, CARD);
+                            p.circle_filled(at, r * 0.42 * dot, center);
                         }
                     }
                 }
@@ -257,7 +286,7 @@ pub fn overlay(p: &Painter, crew: &mut Crew, rects: &HashMap<u64, Rect>, kinds: 
                 animating = true;
                 for i in 0..3 {
                     let spread = (2. + g * 10. + i as f32 * 3.) * z;
-                    p.rect_stroke(r.expand(spread), 16. * z, (2. * z, SPARK.gamma_multiply((1. - g) * (0.5 - i as f32 * 0.14))), StrokeKind::Outside);
+                    p.rect_stroke(r.expand(spread), 16. * z, (2. * z, tint.gamma_multiply((1. - g) * (0.5 - i as f32 * 0.14))), StrokeKind::Outside);
                 }
             }
         }
@@ -270,7 +299,7 @@ pub fn overlay(p: &Painter, crew: &mut Crew, rects: &HashMap<u64, Rect>, kinds: 
             let a = if calm { 1. } else { (1. - ((t - 2.).max(0.) / 0.6)).clamp(0., 1.) * (0.75 + 0.25 * (t * 6.).sin().abs()) };
             for id in ids {
                 if let Some(r) = rects.get(id) {
-                    p.rect_stroke(r.expand(5. * z), 16. * z, (2.5 * z, SPARK.gamma_multiply(a)), StrokeKind::Outside);
+                    p.rect_stroke(r.expand(5. * z), 16. * z, (2.5 * z, spark.gamma_multiply(a)), StrokeKind::Outside);
                 }
             }
             animating = true;
@@ -314,8 +343,9 @@ pub fn ago(unix: u64) -> String {
     }
 }
 /// s shortened with an ellipsis to fit width points in ont.
+/// s shortened with an ellipsis to fit width points in font.
 fn fit(p: &Painter, s: &str, font: FontId, width: f32) -> String {
-    let w = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), INK).size().x;
+    let w = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
     if w(s) <= width {
         return s.to_string();
     }
@@ -332,8 +362,31 @@ fn fit(p: &Painter, s: &str, font: FontId, width: f32) -> String {
     }
     chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
 }
+/// Title, route line, icon and tint of one history row.
+fn describe(h: &Handoff, name: &str, kind: usize) -> (String, String, &'static str, Color32) {
+    let others = if h.names.is_empty() {
+        format!("{} items", h.sources.len())
+    } else if h.names.len() > 2 {
+        format!("{}, {} +{}", h.names[0], h.names[1], h.names.len() - 2)
+    } else {
+        h.names.join(", ")
+    };
+    match (h.kind, h.outgoing) {
+        (MESSAGE, true) => (h.summary.clone(), format!("{name} → {others}"), "send-horizontal", provider_color(kind)),
+        (MESSAGE, false) => (h.summary.clone(), format!("{others} → {name}"), "message-square-text", t().accent),
+        (READ, _) => (h.summary.clone(), format!("{others} → {name}"), "eye", t().info),
+        (_, true) => (format!("{name} edited the board"), format!("{name} → {}", h.summary), "arrow-up-right", provider_color(kind)),
+        _ => (
+            format!("Received {}", if h.summary.is_empty() { "context".into() } else { h.summary.clone() }),
+            format!("{others} → {name}"),
+            "arrow-down-left",
+            spark(),
+        ),
+    }
+}
 /// The handoff history for one agent, anchored under its header button.
 pub fn handoff_popover(ctx: &Context, crew: &mut Crew, agent: u64, name: &str, kind: usize, anchor: Rect) {
+    let th = t();
     let width = 356.;
     let list: Vec<Handoff> = crew
         .handoffs
@@ -358,61 +411,49 @@ pub fn handoff_popover(ctx: &Context, crew: &mut Crew, agent: u64, name: &str, k
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             let p = ui.painter();
-            surface(p, rect, 14, CARD, LINE);
+            elevated(p, rect, 14, th.raised, th.line_soft, 2);
             let head = rect.left_top() + vec2(16., 26.);
-            text(p, head, "Handoffs", 15., INK, true);
-            let w = p.layout_no_wrap("Handoffs".into(), FontId::new(15., FontFamily::Name("bold".into())), INK).size().x;
-            text(p, head + vec2(w + 6., 0.), &format!("· {name}"), 14., SOFT, false);
+            let w = label(p, head, Align2::LEFT_CENTER, "Handoffs", 15., th.ink, true).width();
+            text(p, head + vec2(w + 6., 0.), &format!("· {name}"), 14., th.muted, false);
             let all = crew.handoffs.iter().filter(|h| h.agent == agent);
             let out = all.clone().filter(|h| h.outgoing).count();
             let legend = format!("{} in · {out} out", all.count() - out);
-            p.text(rect.right_top() + vec2(-16., 26.), Align2::RIGHT_CENTER, legend, FontId::proportional(12.), SOFT);
-            p.line_segment([rect.left_top() + vec2(12., 46.), rect.right_top() + vec2(-12., 46.)], (1., LINE));
+            p.text(rect.right_top() + vec2(-16., 26.), Align2::RIGHT_CENTER, legend, FontId::proportional(12.), th.muted);
+            p.line_segment([rect.left_top() + vec2(12., 46.), rect.right_top() + vec2(-12., 46.)], (1., th.line_soft));
             if list.is_empty() {
                 let c = rect.center_top() + vec2(0., 52. + 46.);
-                icon(p, c - vec2(0., 18.), "history", 20., SOFT);
-                p.text(c + vec2(0., 8.), Align2::CENTER_CENTER, "No handoffs yet", FontId::new(14., FontFamily::Name("bold".into())), INK);
-                p.text(c + vec2(0., 28.), Align2::CENTER_CENTER, "Link notes, sketches or images here, then send.", FontId::proportional(12.5), SOFT);
+                icon(p, c - vec2(0., 18.), "history", 20., th.faint);
+                p.text(c + vec2(0., 8.), Align2::CENTER_CENTER, "No handoffs yet", font(14., true), th.ink);
+                p.text(
+                    c + vec2(0., 28.),
+                    Align2::CENTER_CENTER,
+                    "Link notes, sketches, images or agents here.",
+                    FontId::proportional(12.5),
+                    th.muted,
+                );
             }
             let mut y = 52.;
             for (i, h) in list.iter().enumerate() {
                 let row = Rect::from_min_size(rect.left_top() + vec2(8., y), vec2(width - 16., row_h(h) - 4.));
                 y += row_h(h);
                 if i > 0 {
-                    p.line_segment([row.left_top() + vec2(8., -2.), row.right_top() + vec2(-8., -2.)], (1., LINE.gamma_multiply(0.6)));
+                    p.line_segment([row.left_top() + vec2(8., -2.), row.right_top() + vec2(-8., -2.)], (1., th.line_soft));
                 }
-                let tint = if h.outgoing { PROVIDER_COLOR[kind.min(3)] } else { SPARK };
+                let (title, route, glyph, tint) = describe(h, name, kind.min(3));
                 let badge = row.left_top() + vec2(20., 20.);
-                p.circle_filled(badge, 13., tint.gamma_multiply(0.14));
-                icon(p, badge, if h.outgoing { "arrow-up-right" } else { "arrow-down-left" }, 15., tint);
+                p.circle_filled(badge, 13., fade(tint, 0.16));
+                icon(p, badge, glyph, 15., tint);
                 let x = row.left() + 42.;
-                let title = if h.outgoing {
-                    format!("{name} edited the board")
-                } else {
-                    format!("Received {}", if h.summary.is_empty() { "context".into() } else { h.summary.clone() })
-                };
                 let when = format!("{} · {}", clock(h.at), ago(h.at));
-                let when_w = p.layout_no_wrap(when.clone(), FontId::proportional(11.5), SOFT).size().x;
+                let when_w = measure(ctx, &when, 11.5, false);
                 let room = row.right() - 8. - when_w - x - 10.;
-                text(p, pos2(x, row.top() + 13.), &fit(p, &title, FontId::new(13., FontFamily::Name("bold".into())), room), 13., INK, true);
-                p.text(pos2(row.right() - 8., row.top() + 13.), Align2::RIGHT_CENTER, &when, FontId::proportional(11.5), SOFT);
-                let route = if h.outgoing {
-                    format!("{name} → {}", h.summary)
-                } else {
-                    let from = if h.names.is_empty() {
-                        format!("{} items", h.sources.len())
-                    } else if h.names.len() > 2 {
-                        format!("{}, {} +{}", h.names[0], h.names[1], h.names.len() - 2)
-                    } else {
-                        h.names.join(", ")
-                    };
-                    format!("{from} → {name}")
-                };
+                text(p, pos2(x, row.top() + 13.), &fit(p, &title, font(13., true), room), 13., th.ink, true);
+                p.text(pos2(row.right() - 8., row.top() + 13.), Align2::RIGHT_CENTER, &when, FontId::proportional(11.5), th.muted);
                 let line = row.right() - 8. - x;
-                text(p, pos2(x, row.top() + 32.), &fit(p, &route, FontId::proportional(12.), line), 12., INK.gamma_multiply(0.85), false);
+                text(p, pos2(x, row.top() + 32.), &fit(p, &route, FontId::proportional(12.), line), 12., mix(th.ink, th.muted, 0.35), false);
                 if !h.task.is_empty() {
                     let task = format!("\u{201c}{}\u{201d}", h.task);
-                    text(p, pos2(x, row.top() + 49.), &fit(p, &task, FontId::proportional(12.), line), 12., SOFT, false);
+                    text(p, pos2(x, row.top() + 49.), &fit(p, &task, FontId::proportional(12.), line), 12., th.muted, false);
                 }
             }
             rect

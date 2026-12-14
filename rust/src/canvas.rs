@@ -968,7 +968,7 @@ impl App {
                 // Live session view with selection, scrollback and the restart overlay.
                 let wheel = active && !ctx.input(|i| i.modifiers.ctrl);
                 let scale = 1. + o.font.min(2) as f32 * 0.15;
-                let ev = terminal::pane(ui, &cp, self.terms.get_mut(&id), id, body, z, scale, focus, wheel);
+                let ev = crew::pane(ui, &cp, o, self.terms.get_mut(&id), &mut self.crew, body, z, scale, focus, wheel);
                 if ev.clicked {
                     chosen = Some(id);
                 }

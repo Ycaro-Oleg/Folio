@@ -50,15 +50,7 @@ impl Bridge {
         let dir = b.dir.clone();
         let stop = b.stop.clone();
         let ready = b.ready.clone();
-        thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
-                if !ready.load(Ordering::Acquire) && inbox(&dir).is_some() {
-                    ready.store(true, Ordering::Release);
-                    ctx.request_repaint();
-                }
-                thread::sleep(Duration::from_millis(175));
-            }
-        });
+        thread::spawn(move || watch(&dir, &stop, &ready, &ctx));
         Ok(b)
     }
     /// Node, the server script and the MCP config, as the CLI on this target sees them.
@@ -96,20 +88,83 @@ impl Bridge {
         }
         None
     }
-    /// The next pending request file, if the watcher saw one.
+    /// The next pending request file, if the watcher saw one. Stays armed while more wait,
+    /// since their change notifications may have arrived while this one was pending.
     fn next(&self) -> Option<PathBuf> {
         if !self.ready.swap(false, Ordering::AcqRel) {
             return None;
         }
-        inbox(&self.dir)
+        let waiting = requests(&self.dir);
+        if waiting.len() > 1 {
+            self.ready.store(true, Ordering::Release);
+        }
+        waiting.into_iter().next()
     }
 }
+/// Request files waiting in a bridge folder, oldest name first.
+fn requests(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "in"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
 fn inbox(dir: &Path) -> Option<PathBuf> {
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|x| x == "in"))
+    requests(dir).into_iter().next()
+}
+/// Wakes when a request arrives instead of polling: a change notification on the bridge
+/// folder fires when the server renames a request into place. The wait times out every
+/// 250 ms only to notice that the terminal closed. Without notifications (unusual file
+/// systems) it falls back to a poll that slows to once a second while idle.
+fn watch(dir: &Path, stop: &AtomicBool, ready: &AtomicBool, ctx: &Context) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+        Storage::FileSystem::{
+            FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+            FILE_NOTIFY_CHANGE_FILE_NAME,
+        },
+        System::Threading::WaitForSingleObject,
+    };
+    let check = || {
+        if !ready.load(Ordering::Acquire) && inbox(dir).is_some() {
+            ready.store(true, Ordering::Release);
+            ctx.request_repaint();
+            true
+        } else {
+            false
+        }
+    };
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call.
+    let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME) };
+    if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+        check();
+        while !stop.load(Ordering::Acquire) {
+            // SAFETY: `handle` is a live change notification handle until closed below.
+            if unsafe { WaitForSingleObject(handle, 250) } == WAIT_OBJECT_0 {
+                check();
+                // SAFETY: re-arms the same live handle.
+                if unsafe { FindNextChangeNotification(handle) } == 0 {
+                    break;
+                }
+            }
+        }
+        // SAFETY: closes the handle opened above exactly once.
+        unsafe { FindCloseChangeNotification(handle) };
+    }
+    let mut idle = 0u32;
+    while !stop.load(Ordering::Acquire) {
+        idle = if check() { 0 } else { idle.saturating_add(1) };
+        thread::sleep(Duration::from_millis(if idle < 40 { 175 } else { 1000 }));
+    }
+    // The terminal closed: Drop removed the files; the folder goes once nothing watches it.
+    let _ = fs::remove_dir(dir);
 }
 /// Reads one request, refusing oversized files before parsing them.
 pub fn read_request(path: &Path) -> Result<Value> {
@@ -457,27 +512,39 @@ fn step(p: &mut Plan, tally: &mut Tally, agent: u64, folder: &str, op: &Value) -
     Ok(())
 }
 impl App {
-    /// Answers pending canvas requests from agent terminals.
+    /// Answers pending requests from agent terminals: `canvas` (needs canvas access),
+    /// `terminals` and `message` (linked agents only, see relay.rs). Also advances message
+    /// delivery and keeps crew records in step with the boards.
     pub fn service(&mut self, ctx: &Context) {
+        self.crew_upkeep();
         let requests: Vec<_> = self
             .terms
             .iter()
             .filter_map(|(&id, t)| {
                 let b = t.bridge.as_ref()?;
-                Some((id, b.next()?, b.enabled && !t.ended))
+                Some((id, b.next()?, b.enabled, !t.ended))
             })
             .collect();
-        for (id, path, enabled) in requests {
+        for (id, path, enabled, live) in requests {
             let result = (|| -> Result<Value> {
-                if !enabled {
-                    return Err(
-                        "Canvas access off. Enable the canvas icon in this terminal header.".into(),
-                    );
+                if !live {
+                    return Err("This terminal's session ended.".into());
                 }
                 if !self.data.items.iter().any(|o| o.id == id && o.kind < 3) {
                     return Err("This terminal's project is not active.".into());
                 }
                 let args = read_request(&path)?;
+                match args["tool"].as_str().unwrap_or("canvas") {
+                    "terminals" => return self.peers(ctx, id, &args),
+                    "message" => return self.relay_submit(ctx, id, &args),
+                    "canvas" => {}
+                    other => return Err(format!("Unknown tool {other}")),
+                }
+                if !enabled {
+                    return Err(
+                        "Canvas access off. Enable the canvas icon in this terminal header.".into(),
+                    );
+                }
                 if args.get("ops").is_some()
                     && (self.dialog.is_some()
                         || ctx.input(|i| i.pointer.any_down())
@@ -490,6 +557,10 @@ impl App {
             .unwrap_or_else(|e| json!({"error":e}));
             respond(&path, &result);
             ctx.request_repaint();
+        }
+        self.relay_tick(ctx);
+        if !self.crew.notice.is_empty() {
+            self.notice = std::mem::take(&mut self.crew.notice);
         }
     }
     pub fn request(&mut self, ctx: &Context, agent: u64, args: &Value) -> Result<Value> {
@@ -660,7 +731,7 @@ impl App {
         let a = ctx.animate_bool_with_time(
             Id::new("edit-banner"),
             shown,
-            if crew::reduced_motion() { 0. } else { 0.18 },
+            if motion::reduced_motion(ctx) { 0. } else { 0.18 },
         );
         if !shown {
             return;
@@ -692,20 +763,20 @@ impl App {
             String::new()
         };
         let bold = FontId::new(14., FontFamily::Name("bold".into()));
-        let tw = p.layout_no_wrap(title.clone(), bold, INK).size().x;
-        let dw = p.layout_no_wrap(format!("· {detail}"), FontId::proportional(13.), SOFT).size().x;
+        let th = t();
+        let tw = p.layout_no_wrap(title.clone(), bold, th.ink).size().x;
+        let dw = p.layout_no_wrap(format!("· {detail}"), FontId::proportional(13.), th.muted).size().x;
         let room = view.width() - 14. - 196.;
         let compact = 48. + tw + 12. + 92. + 102. + 40. > room;
         let width = 48. + tw + if compact { 0. } else { dw + 8. } + 12. + if compact { 36. + 36. } else { 92. + 102. } + 40.;
         let e = 1. - (1. - a).powi(3);
         let r = Rect::from_min_size(pos2(view.left() + 14., 72. - (1. - e) * 10.), vec2(width, 44.));
-        surface(&p, r, 22, CARD, LINE);
+        elevated(&p, r, 22, th.raised, th.line_soft, 2);
         let tile = Rect::from_center_size(r.left_center() + vec2(24., 0.), vec2(26., 26.));
-        p.rect_filled(tile, 8, crew::PROVIDER_COLOR[kind.min(3)]);
-        icon(&p, tile.center(), crew::PROVIDER_ICON[kind.min(3)], 15., CARD);
-        text(&p, pos2(tile.right() + 10., r.center().y), &title, 14., INK, true);
+        crew::provider_tile(&p, tile.center(), 26., kind);
+        text(&p, pos2(tile.right() + 10., r.center().y), &title, 14., th.ink, true);
         if !compact && !detail.is_empty() {
-            text(&p, pos2(tile.right() + 18. + tw, r.center().y), &format!("· {detail}"), 13., SOFT, false);
+            text(&p, pos2(tile.right() + 18. + tw, r.center().y), &format!("· {detail}"), 13., th.muted, false);
         }
         let mut x = r.right() - 40.;
         if btn(ui, rr(x, r.top() + 7., 32., 30.), "x", "", "Keep the edits", false) {

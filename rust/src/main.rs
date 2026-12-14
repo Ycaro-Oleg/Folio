@@ -20,6 +20,7 @@ mod minimap;
 mod motion;
 mod palette;
 mod providers;
+mod relay;
 mod scene;
 mod selection;
 mod settings;
@@ -234,6 +235,8 @@ fn main() -> eframe::Result {
                     | "agents-narrow"
                     | "agents-edit"
                     | "agents-roles"
+                    | "crew"
+                    | "picker-crew"
                     | "install"
                     | "quit"
                     | "picker-narrow"
@@ -448,7 +451,7 @@ fn main() -> eframe::Result {
                     app.setup.role = crew::Role::suggested(2);
                 }
             }
-            if app.shot.starts_with("agents") || app.shot == "quit" {
+            if app.shot.starts_with("agents") || app.shot == "quit" || app.shot == "crew" {
                 app.capture_agents(ctx);
             }
             if app.shot == "shell" {
@@ -632,7 +635,7 @@ fn canvas_workflow() {
     assert!(!app.find(1).lines.is_empty());
     click(&mut app, pos2(1133., 31.), pos2(1133., 31.));
     assert!(app.dialog == Some(Dialog::Add));
-    click(&mut app, pos2(787., 225.), pos2(787., 225.));
+    click(&mut app, pos2(703., 225.), pos2(703., 225.));
     assert_eq!(app.chosen, 3);
     click(&mut app, pos2(824., 132.), pos2(824., 132.));
     assert!(app.terms.contains_key(&3), "{}", app.notice);
@@ -660,7 +663,11 @@ fn canvas_workflow() {
     assert_eq!(app.crew.flows.len(), 1);
     std::thread::sleep(std::time::Duration::from_millis(400));
     app.terms[&3].send(b"\r").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    // PowerShell answers within a second on an idle machine; parallel tests can slow it down.
+    let asked = std::time::Instant::now();
+    while !app.terms[&3].contains("1081") && asked.elapsed() < std::time::Duration::from_secs(8) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(app.terms[&3].contains("1081"));
     assert!(app.data.links.contains(&(1, 3)));
     app.save_board();

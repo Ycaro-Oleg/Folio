@@ -101,6 +101,7 @@ pub enum Cmd {
     NewProject,
     NewFolder,
     OpenProject(usize),
+    NewCrew,
 }
 pub struct Entry {
     pub cmd: Cmd,
@@ -179,6 +180,7 @@ impl App {
             "",
             "claude codex gemini shell powershell bash wsl cli",
         );
+        add(Cmd::NewCrew, "New crew".into(), "Create", "users", "", "team planner builder reviewer agents template");
         add(Cmd::Paste, "Paste screenshot".into(), "Create", "clipboard", "Ctrl+V", "image clipboard");
         add(Cmd::ZoomIn, "Zoom in".into(), "View", "zoom-in", "", "bigger magnify");
         add(Cmd::ZoomOut, "Zoom out".into(), "View", "zoom-out", "", "smaller");
@@ -285,6 +287,7 @@ impl App {
             Cmd::Help => self.ux.help = true,
             Cmd::Settings => self.ux.settings = true,
             Cmd::Paste => self.paste_image(ctx, true),
+            Cmd::NewCrew => self.new_crew(ctx),
             Cmd::ProjectFolder => self.open_setup(true),
             Cmd::NewProject | Cmd::NewFolder => {
                 let folder = cmd == Cmd::NewFolder;

@@ -214,171 +214,119 @@ pub fn apply_binding(data: &mut Book, file: &Path) -> Result<bool, String> {
     }
     Ok(changed)
 }
-const BG: Color32 = Color32::from_rgb(28, 29, 32);
-const FIELD: Color32 = Color32::from_rgb(36, 37, 41);
-const FG: Color32 = Color32::from_rgb(246, 246, 249);
-const DIM: Color32 = Color32::from_rgb(176, 178, 189);
-const BLUE: Color32 = Color32::from_rgb(81, 167, 255);
-const HAIR: Color32 = Color32::from_rgb(59, 60, 67);
-const OK: Color32 = Color32::from_rgb(118, 204, 140);
-const WARN: Color32 = Color32::from_rgb(240, 176, 92);
+/// The crew template's position among the quick-start tiles (after the four providers).
+pub const CREW: usize = 4;
+/// A tab, segment or plain text button in the picker, following the active theme.
 fn action(ui: &mut Ui, r: Rect, s: &str, ic: &str, on: bool) -> bool {
+    let th = t();
     let h = ui
-        .interact(
-            r,
-            ui.id().with((s, r.left() as i32, r.top() as i32)),
-            Sense::click(),
-        )
+        .interact(r, ui.id().with((s, r.left() as i32, r.top() as i32)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(h.id.with("over"), h.hovered(), 0.1);
+    let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
+    let down = motion::fade(ui.ctx(), h.id.with("down"), h.is_pointer_button_down_on(), 0.07);
     let p = ui.painter();
-    let b = r.shrink(if h.is_pointer_button_down_on() {
-        1.5
-    } else {
-        0.
-    });
-    p.rect_filled(
-        b,
-        8,
-        if on {
-            Color32::from_rgb(57, 59, 66)
-        } else {
-            Color32::from_white_alpha((t * 20.) as u8)
-        },
-    );
-    if h.has_focus() {
-        p.rect_stroke(b, 8, (1., BLUE), StrokeKind::Inside);
+    let b = r.shrink(1.5 * down);
+    if on {
+        p.add(shadow(0).as_shape(b, 8));
+        p.rect(b, 8, th.raised, Stroke::new(1.0_f32, th.line_soft), StrokeKind::Inside);
+    } else if hover > 0. {
+        p.rect_filled(b, 8, fade(th.tint_hover, hover));
     }
-    let c = if on || h.hovered() { FG } else { DIM };
+    if h.has_focus() {
+        focus_ring(p, b, 8, th.accent);
+    }
+    let c = if on { th.ink } else { mix(th.muted, th.ink, hover) };
     if !ic.is_empty() {
-        icon(
-            p,
-            b.center() - vec2(0., 10.),
-            ic,
-            22.,
-            if on { BLUE } else { c },
-        )
+        icon(p, b.center() - vec2(0., 10.), ic, 22., if on { th.accent } else { c })
     }
     p.text(
         b.center() + vec2(0., if ic.is_empty() { 0. } else { 14. }),
         Align2::CENTER_CENTER,
         s,
-        FontId::proportional(if ic.is_empty() { 14. } else { 13. }),
+        font(if ic.is_empty() { 14. } else { 13. }, on),
         c,
     );
     h.clicked()
 }
-/// A quick-start provider tile with its readiness on the selected target.
-fn provider_tile(ui: &mut Ui, r: Rect, k: usize, on: bool, found: &Found, wsl: bool) -> bool {
-    let names = ["Claude Code", "Codex", "Gemini", "Shell"];
-    let icons = crew::PROVIDER_ICON;
+/// Readiness label and color for a provider on the selected target.
+fn readiness(found: &Found) -> (&'static str, Color32) {
+    let th = t();
+    match found {
+        Found::Ready(_) => ("Ready", th.success),
+        Found::Checking => ("Checking…", th.muted),
+        Found::Missing => ("Not installed", th.warning),
+        Found::Failed(_) => ("Unavailable", th.warning),
+    }
+}
+/// A quick-start tile: icon, name and a status line (a provider's readiness, or the size
+/// of the crew template).
+#[allow(clippy::too_many_arguments)]
+fn tile(ui: &mut Ui, r: Rect, salt: usize, glyph: &str, name: &str, on: bool, dim: bool, status: (&str, Color32), tip: String) -> bool {
+    let th = t();
     let h = ui
-        .interact(r, ui.id().with(("provider", k)), Sense::click())
+        .interact(r, ui.id().with(("provider", salt)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let t = ui.ctx().animate_bool_with_time(h.id.with("over"), h.hovered(), 0.1);
+    let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
+    let sel = motion::fade(ui.ctx(), h.id.with("sel"), on, 0.14);
+    let down = motion::fade(ui.ctx(), h.id.with("down"), h.is_pointer_button_down_on(), 0.07);
     let p = ui.painter();
-    let b = r.shrink(if h.is_pointer_button_down_on() { 1.5 } else { 0. });
-    p.rect_filled(
+    let b = r.shrink(1.5 * down);
+    p.rect(
         b,
-        8,
-        if on {
-            Color32::from_rgb(57, 59, 66)
-        } else {
-            Color32::from_white_alpha((t * 20.) as u8)
-        },
+        10,
+        mix(fade(th.tint_hover, hover), th.accent_soft, sel),
+        Stroke::new(1.0_f32, mix(th.line_soft, th.accent, sel * 0.7)),
+        StrokeKind::Inside,
     );
     if h.has_focus() {
-        p.rect_stroke(b, 8, (1., BLUE), StrokeKind::Inside);
+        focus_ring(p, b, 10, th.accent);
     }
-    let missing = matches!(found, Found::Missing | Found::Failed(_));
-    let c = if missing {
-        DIM.gamma_multiply(0.7)
-    } else if on || h.hovered() {
-        FG
+    let c = if dim {
+        th.faint
     } else {
-        DIM
+        mix(mix(th.muted, th.ink, hover), th.ink, sel)
     };
-    icon(p, b.center() - vec2(0., 14.), icons[k], 19., if on && !missing { BLUE } else { c });
-    p.text(b.center() + vec2(0., 5.), Align2::CENTER_CENTER, names[k], FontId::proportional(13.), c);
-    let (label, col) = match found {
-        Found::Ready(_) => ("Ready", OK),
-        Found::Checking => ("Checking…", DIM),
-        Found::Missing => ("Not installed", WARN),
-        Found::Failed(_) => ("Unavailable", WARN),
-    };
+    icon(p, b.center() - vec2(0., 14.), glyph, 19., if on && !dim { th.accent } else { c });
+    p.text(b.center() + vec2(0., 5.), Align2::CENTER_CENTER, name, font(13., on), c);
+    let (label, col) = status;
     let g = p.layout_no_wrap(label.into(), FontId::proportional(11.), col);
     let w = g.size().x + 10.;
     let at = pos2(b.center().x - w / 2., b.center().y + 21.);
     p.circle_filled(at + vec2(2.5, 0.), 2.5, col);
     p.galley(at + vec2(10., -g.size().y / 2.), g, col);
+    let clicked = h.clicked();
+    h.on_hover_text(tip);
+    clicked
+}
+/// A quick-start provider tile with its readiness on the selected target.
+fn provider_tile(ui: &mut Ui, r: Rect, k: usize, on: bool, found: &Found, wsl: bool) -> bool {
+    let names = ["Claude Code", "Codex", "Gemini", "Shell"];
+    let missing = matches!(found, Found::Missing | Found::Failed(_));
     let tip = match found {
         Found::Ready(l) => format!("Ready · {} ({})", l.exe.display(), l.via),
         Found::Checking => "Looking for this CLI…".into(),
         Found::Missing => format!("Not installed · {}", providers::hint(k, wsl)),
         Found::Failed(e) => e.clone(),
     };
-    let clicked = h.clicked();
-    h.on_hover_text(tip);
-    clicked
-}
-/// Lightens a Paper role color for the dark picker.
-fn light(c: Color32) -> Color32 {
-    let m = |v: u8| ((v as f32) * 0.45 + 255. * 0.55) as u8;
-    Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
+    tile(ui, r, k, crew::PROVIDER_ICON[k], names[k], on, missing, readiness(found), tip)
 }
 fn edit(ui: &mut Ui, r: Rect, val: &mut String, hint: &str) {
-    let p = ui.painter().clone();
-    p.rect(r, 8, FIELD, (1., HAIR), StrokeKind::Inside);
-    let h = ui.put(
-        r.shrink2(vec2(10., 6.)),
-        TextEdit::singleline(val)
-            .frame(false)
-            .hint_text(RichText::new(hint).color(DIM))
-            .text_color(FG)
-            .font(FontId::proportional(14.)),
-    );
-    if h.has_focus() {
-        p.rect_stroke(r, 8, (1.5, BLUE), StrokeKind::Inside);
-    }
+    crate::dialogs::field(ui, r, val, hint);
 }
 fn toggle(ui: &mut Ui, r: Rect, label: &str, value: &mut bool) {
-    let h = ui
-        .interact(r, Id::new(label), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    if h.clicked() {
+    let th = t();
+    if switch(ui, r, *value, label) {
         *value = !*value;
     }
-    let a = ui
-        .ctx()
-        .animate_bool_with_time(h.id.with("slide"), *value, 0.14);
-    let p = ui.painter();
-    text(p, r.left_center(), label, 14., FG, true);
-    let b = Rect::from_center_size(r.right_center() - vec2(20., 0.), vec2(40., 22.));
-    p.rect_filled(
-        b,
-        11,
-        if *value {
-            Color32::from_rgb(25, 127, 234)
-        } else {
-            HAIR
-        },
-    );
-    if h.has_focus() {
-        p.rect_stroke(b.expand(2.), 13, (1., BLUE), StrokeKind::Outside);
-    }
-    p.circle_filled(b.left_center() + vec2(11. + 18. * a, 0.), 8., FG);
+    text(ui.painter(), r.left_center(), label, 14., th.ink, true);
 }
 /// Role chips: four presets and a custom name. Choosing Custom folds the presets to icons.
 fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
+    let th = t();
     let custom = matches!(m.role, Some(Role::Custom(_)));
-    let a = ui
-        .ctx()
-        .animate_bool_with_time(Id::new("role-custom"), custom, if crew::reduced_motion() { 0. } else { 0.16 });
+    let a = motion::linear(ui.ctx(), Id::new("role-custom"), custom, 0.16);
     let gap = 4.;
-    let font = FontId::proportional(13.);
-    let label_w = |s: &str| ui.painter().layout_no_wrap(s.into(), font.clone(), FG).size().x + 41.;
+    let label_w = |s: &str| measure(ui.ctx(), s, 13., false) + 41.;
     // Chips share the spare width evenly on top of their own label width.
     let natural: Vec<f32> = Role::PRESETS.iter().map(|r| label_w(r.name())).collect();
     let spare = ((r.width() - 4. * gap - natural.iter().sum::<f32>() - label_w("Custom")) / 5.).max(0.);
@@ -393,25 +341,26 @@ fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
         let h = ui
             .interact(cell, Id::new(("role-chip", role.name())), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let t = ui.ctx().animate_bool_with_time(h.id.with("over"), h.hovered(), 0.1);
+        let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
         let p = ui.painter();
         let b = cell.shrink(if h.is_pointer_button_down_on() { 1.5 } else { 0. });
+        let tint = role.color();
         p.rect(
             b,
             8,
-            if on { Color32::from_rgb(57, 59, 66) } else { FIELD.lerp_to_gamma(Color32::WHITE, t * 0.06) },
-            (1., if on { light(role.color()) } else { HAIR }),
+            if on { fade(tint, 0.14) } else { mix(th.sunken, th.hover, hover) },
+            (1., if on { fade(tint, 0.7) } else { th.line_soft }),
             StrokeKind::Inside,
         );
         if h.has_focus() {
-            p.rect_stroke(b.expand(2.), 10, (1., BLUE), StrokeKind::Outside);
+            focus_ring(p, b, 8, th.accent);
         }
-        let col = if on { light(role.color()) } else if h.hovered() { FG } else { DIM };
+        let col = if on { tint } else { mix(th.muted, th.ink, hover) };
         if preset < natural[i] - 4. {
             icon(p, b.center(), role.icon(), 15., col);
         } else {
             icon(p, b.left_center() + vec2(16., 0.), role.icon(), 14., col);
-            text(p, b.left_center() + vec2(29., 0.), role.name(), 13., if on { FG } else { col }, on);
+            text(p, b.left_center() + vec2(29., 0.), role.name(), 13., if on { th.ink } else { col }, on);
         }
         if h.clicked() {
             m.role = if on { None } else { Some(role.clone()) };
@@ -422,41 +371,36 @@ fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
     let cell = Rect::from_min_max(pos2(x, r.top()), r.right_bottom());
     let p = ui.painter().clone();
     if custom {
-        let tint = light(Role::Custom(String::new()).color());
-        p.rect(cell, 8, Color32::from_rgb(57, 59, 66), (1., tint), StrokeKind::Inside);
+        let tint = Role::Custom(String::new()).color();
+        p.rect(cell, 8, fade(tint, 0.12), (1., fade(tint, 0.7)), StrokeKind::Inside);
         icon(&p, cell.left_center() + vec2(16., 0.), "user-cog", 14., tint);
         let field = ui.put(
             Rect::from_min_max(cell.left_top() + vec2(30., 5.), cell.right_bottom() - vec2(30., 5.)),
             TextEdit::singleline(&mut m.custom)
                 .frame(false)
                 .char_limit(24)
-                .hint_text(RichText::new("Name this role").color(DIM))
-                .text_color(FG)
+                .hint_text(RichText::new("Name this role").color(th.faint))
+                .text_color(th.ink)
                 .font(FontId::proportional(14.)),
         );
         if field.has_focus() {
-            p.rect_stroke(cell, 8, (1.5, BLUE), StrokeKind::Inside);
+            p.rect_stroke(cell, 8, (1.5, th.accent), StrokeKind::Inside);
         }
         let clear = Rect::from_center_size(cell.right_center() - vec2(16., 0.), vec2(24., 24.));
-        let h = ui
-            .interact(clear, Id::new("role-custom-clear"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        icon(&p, clear.center(), "x", 13., if h.hovered() { FG } else { DIM });
-        if h.clicked() {
+        if Btn::icon("x").sizes(13., 13.).radius(6).tip("No role").id("role-custom-clear").show(ui, clear).clicked() {
             m.role = None;
             m.role_touched = true;
         }
-        h.on_hover_text("No role");
     } else {
         let h = ui
             .interact(cell, Id::new("role-chip-custom"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let t = ui.ctx().animate_bool_with_time(h.id.with("over"), h.hovered(), 0.1);
-        p.rect(cell, 8, FIELD.lerp_to_gamma(Color32::WHITE, t * 0.06), (1., HAIR), StrokeKind::Inside);
+        let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
+        p.rect(cell, 8, mix(th.sunken, th.hover, hover), (1., th.line_soft), StrokeKind::Inside);
         if h.has_focus() {
-            p.rect_stroke(cell.expand(2.), 10, (1., BLUE), StrokeKind::Outside);
+            focus_ring(&p, cell, 8, th.accent);
         }
-        let col = if h.hovered() { FG } else { DIM };
+        let col = mix(th.muted, th.ink, hover);
         icon(&p, cell.left_center() + vec2(16., 0.), "user-cog", 14., col);
         text(&p, cell.left_center() + vec2(29., 0.), "Custom", 13., col, false);
         if h.clicked() {
@@ -467,30 +411,67 @@ fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
 }
 /// Install guidance for a missing provider, with a copy button for the command.
 fn install_hint(ui: &mut Ui, r: Rect, k: usize, wsl: bool, found: &Found) -> bool {
+    let th = t();
     let p = ui.painter().clone();
-    p.rect(r, 8, Color32::from_rgb(44, 38, 30), (1., Color32::from_rgb(94, 74, 44)), StrokeKind::Inside);
+    p.rect(r, 8, th.warning_soft, (1., fade(th.warning, 0.45)), StrokeKind::Inside);
     let cmd = match found {
         Found::Failed(e) => e.clone(),
         _ => providers::hint(k, wsl).to_string(),
     };
-    icon(&p, r.left_center() + vec2(16., 0.), "download", 15., WARN);
+    icon(&p, r.left_center() + vec2(16., 0.), "download", 15., th.warning);
     p.text(
         r.left_center() + vec2(32., 0.),
         Align2::LEFT_CENTER,
         library::short(&cmd, 46),
         FontId::monospace(13.),
-        FG,
+        th.ink,
     );
     if matches!(found, Found::Failed(_)) {
         return false;
     }
     let b = Rect::from_min_size(r.right_top() + vec2(-74., 4.), vec2(70., r.height() - 8.));
-    let copied = action(ui, b, "Copy", "", false);
+    let copied = Btn::new("copy", "Copy").tone(Tone::Soft).sizes(13., 13.).radius(7).tip("Copy the install command").show(ui, b).clicked();
     if copied {
         ui.ctx().copy_text(cmd);
     }
     copied
 }
+/// The crew template as rows: each role with the provider that fills it and its readiness.
+fn crew_rows(ui: &mut Ui, r: Rect, members: &[crew::Member], ready: &[Found; 4]) {
+    let th = t();
+    let p = ui.painter().clone();
+    p.rect(r, 10, th.sunken, (1., th.line_soft), StrokeKind::Inside);
+    let row_h = r.height() / members.len().max(1) as f32;
+    for (i, m) in members.iter().enumerate() {
+        let row = Rect::from_min_size(r.min + vec2(0., i as f32 * row_h), vec2(r.width(), row_h));
+        if i > 0 {
+            p.line_segment([row.left_top() + vec2(12., 0.), row.right_top() - vec2(12., 0.)], (1., th.line_soft));
+        }
+        let y = row.center().y;
+        let skip = m.skip.is_some();
+        let tint = if skip { th.faint } else { m.role.color() };
+        p.circle_filled(pos2(row.left() + 22., y), 12., fade(tint, 0.16));
+        icon(&p, pos2(row.left() + 22., y), m.role.icon(), 13., tint);
+        text(&p, pos2(row.left() + 42., y), m.role.name(), 13.5, if skip { th.faint } else { th.ink }, true);
+        if i + 1 < members.len() {
+            icon(&p, pos2(row.left() + 132., y), "arrow-right", 12., th.faint);
+        }
+        crew::provider_tile(&p, pos2(row.left() + 166., y), 20., m.kind);
+        text(&p, pos2(row.left() + 182., y), providers::LABELS[m.kind], 13., if skip { th.faint } else { th.ink }, false);
+        let (label, col) = if skip { ("Skipped · not installed", th.warning) } else { readiness(&ready[m.kind]) };
+        let w = measure(ui.ctx(), label, 11.5, false);
+        p.circle_filled(pos2(row.right() - 18. - w - 8., y), 2.5, col);
+        p.text(pos2(row.right() - 14., y), Align2::RIGHT_CENTER, label, FontId::proportional(11.5), col);
+        let tip = match (&m.skip, m.role.clone()) {
+            (Some(why), _) => format!("{why} · the crew starts without this role"),
+            (None, Role::Reviewer) if m.kind == 2 => "Reviews on Gemini: a second model checks the work".into(),
+            (None, Role::Reviewer) => "Reviews on Claude Code (install Gemini to review with a second model)".into(),
+            (None, role) => format!("{} on {}", role.name(), providers::LABELS[m.kind]),
+        };
+        ui.interact(row, Id::new(("crew-row", i)), Sense::hover()).on_hover_text(tip);
+    }
+}
+/// Terminal pane accents on Paper. Prefer [	int], which also follows Night paper.
 pub const TINT: [Color32; 5] = [
     GREEN,
     Color32::from_rgb(63, 108, 185),
@@ -498,6 +479,20 @@ pub const TINT: [Color32; 5] = [
     Color32::from_rgb(194, 94, 49),
     Color32::from_rgb(74, 80, 83),
 ];
+/// Accent color of a terminal pane in the active theme. The first follows the theme accent.
+pub fn tint(i: usize) -> Color32 {
+    let i = i.min(4);
+    if !t().dark {
+        return TINT[i];
+    }
+    match i {
+        0 => t().accent,
+        1 => Color32::from_rgb(132, 166, 230),
+        2 => Color32::from_rgb(196, 146, 214),
+        3 => Color32::from_rgb(230, 146, 104),
+        _ => Color32::from_rgb(160, 166, 170),
+    }
+}
 impl App {
     pub fn open_setup(&mut self, settings: bool) {
         self.reset();
@@ -517,11 +512,17 @@ impl App {
             self.notice = "Project folder saved for future terminals".into();
             return Ok(());
         }
-        let role = self.setup.chosen_role();
-        self.add(self.chosen, ctx)?;
-        if self.chosen < 3 {
-            if let Some(id) = self.data.items.last().filter(|o| o.kind < 3).map(|o| o.id) {
-                self.crew.set_role(id, role);
+        if self.chosen == CREW {
+            let ready = self.setup.readiness(ctx);
+            let look = crew::CrewLook { canvas: self.setup.canvas, monitor: self.setup.monitor, font: self.setup.font };
+            self.spawn_crew(ctx, folder.clone(), &ready, look)?;
+        } else {
+            let role = self.setup.chosen_role();
+            self.add(self.chosen, ctx)?;
+            if self.chosen < 3 {
+                if let Some(id) = self.data.items.last().filter(|o| o.kind < 3).map(|o| o.id) {
+                    self.crew.set_role(id, role);
+                }
             }
         }
         if self.setup.remember {
@@ -530,10 +531,11 @@ impl App {
         Ok(())
     }
     pub fn setup_modal(&mut self, ctx: &Context, r: Rect) {
+        let th = t();
         let size = vec2(500., if self.setup.settings { 332. } else { 552. });
         let at = r.center() - size / 2.;
         ctx.layer_painter(LayerId::new(Order::Middle, Id::new("shade")))
-            .rect_filled(r, 0, Color32::from_black_alpha(110));
+            .rect_filled(r, 0, th.veil);
         if !self.setup.probed {
             self.setup.probed = true;
             providers::refresh(ctx);
@@ -547,6 +549,7 @@ impl App {
             }
         }
         let ready = self.setup.readiness(ctx);
+        let members = crew::plan(&ready);
         Area::new(Id::new("new-terminal"))
             .order(Order::Foreground)
             .movable(false)
@@ -557,66 +560,65 @@ impl App {
                 let f = |x, y, w, h| Rect::from_min_size(root + vec2(x, y), vec2(w, h));
                 let at = |x, y| root + vec2(x, y);
                 let p = ui.painter().clone();
-                surface(&p, f(0., 0., size.x, size.y), 17, BG, HAIR);
-                p.line_segment([at(0., 49.), at(500., 49.)], (1., HAIR));
+                elevated(&p, f(0., 0., size.x, size.y), 17, th.raised, th.line_soft, 3);
+                p.line_segment([at(0., 49.), at(500., 49.)], (1., th.line_soft));
                 let settings = self.setup.settings;
-                if action(ui, f(9., 6., 70., 36.), "Cancel", "", false)
-                    || ctx.input(|i| i.key_pressed(Key::Escape))
-                {
+                let cancel = Btn::new("", "Cancel").sizes(14., 14.).radius(9).tip("Close without creating").key("Esc").id("setup-cancel");
+                if cancel.show(ui, f(9., 6., 74., 36.)).clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
                     self.dialog = None;
                     self.reset();
                     return;
                 }
+                let crew_pick = !settings && self.chosen == CREW;
                 p.text(
                     at(250., 24.),
                     Align2::CENTER_CENTER,
-                    if settings { "Project folder" } else { "New terminal" },
-                    FontId::new(17., FontFamily::Name("bold".into())),
-                    FG,
+                    if settings {
+                        "Project folder"
+                    } else if crew_pick {
+                        "New crew"
+                    } else {
+                        "New terminal"
+                    },
+                    font(17., true),
+                    th.ink,
                 );
                 let chosen = self.chosen.min(3);
-                let blocked = !settings && matches!(ready[chosen], Found::Missing | Found::Failed(_));
-                let go = ui.interact(
-                    f(413., 6., 77., 36.),
-                    Id::new("create"),
-                    if blocked { Sense::hover() } else { Sense::click() },
-                );
-                let go = if blocked {
-                    go.on_hover_text(format!("Install {} first", providers::LABELS[chosen]))
-                } else {
-                    go.on_hover_cursor(CursorIcon::PointingHand)
-                };
-                let hover = ctx.animate_bool_with_time(go.id.with("h"), go.hovered() && !blocked, 0.1);
-                if hover > 0. {
-                    p.rect_filled(go.rect.shrink(2.), 8, Color32::from_white_alpha((hover * 16.) as u8));
-                }
-                if go.has_focus() {
-                    p.rect_stroke(go.rect.shrink(2.), 8, (1., BLUE), StrokeKind::Inside);
-                }
-                p.text(
-                    go.rect.center(),
-                    Align2::CENTER_CENTER,
-                    if settings { "Save" } else { "Create" },
-                    FontId::new(15., FontFamily::Name("bold".into())),
-                    if blocked {
-                        HAIR.lerp_to_gamma(DIM, 0.4)
-                    } else if go.hovered() {
-                        FG
+                let blocked = !settings
+                    && if crew_pick {
+                        members.iter().all(|m| m.skip.is_some())
                     } else {
-                        BLUE
-                    },
-                );
+                        matches!(ready[chosen], Found::Missing | Found::Failed(_))
+                    };
+                let go = Btn::new("", if settings { "Save" } else { "Create" })
+                    .tone(Tone::Primary)
+                    .sizes(15., 15.)
+                    .radius(9)
+                    .enabled(!blocked)
+                    .tip(if crew_pick { "Open the crew on the board" } else { "Open the terminal on the board" })
+                    .key("Enter")
+                    .id("create")
+                    .show(ui, f(413., 6., 77., 36.));
+                let go = if blocked {
+                    go.on_hover_text(if crew_pick {
+                        "Install Claude Code, Codex or Gemini first".to_string()
+                    } else {
+                        format!("Install {} first", providers::LABELS[chosen])
+                    })
+                } else {
+                    go
+                };
                 let m = &mut self.setup;
                 if !settings {
-                    text(&p, at(19., 69.), "QUICK START", 11., DIM, true);
+                    text(&p, at(19., 69.), "QUICK START", 11., th.muted, true);
                     let target = if m.wsl {
                         format!("WSL · {}", if m.distro.is_empty() { "…" } else { &m.distro })
                     } else {
                         "Windows".into()
                     };
-                    p.text(at(481., 69.), Align2::RIGHT_CENTER, format!("Readiness on {target}"), FontId::proportional(11.), DIM);
+                    p.text(at(481., 69.), Align2::RIGHT_CENTER, format!("Readiness on {target}"), FontId::proportional(11.), th.muted);
                     for (k, found) in ready.iter().enumerate() {
-                        if provider_tile(ui, f(16. + 118. * k as f32, 84., 114., 61.), k, self.chosen == k, found, m.wsl) {
+                        if provider_tile(ui, f(16. + 94. * k as f32, 84., 90., 61.), k, self.chosen == k, found, m.wsl) {
                             self.chosen = k;
                             if !m.role_touched {
                                 m.role = Role::suggested(k);
@@ -624,7 +626,19 @@ impl App {
                             self.notice.clear();
                         }
                     }
-                    p.rect_filled(f(17., 157., 466., 35.), 9, Color32::from_gray(18));
+                    let n = members.iter().filter(|m| m.skip.is_none()).count();
+                    let status = match n {
+                        0 => ("Unavailable", th.warning),
+                        3 => ("3 agents", th.success),
+                        2 => ("2 agents", th.warning),
+                        _ => ("1 agent", th.warning),
+                    };
+                    let tip = "Planner, Builder and Reviewer linked left to right, with a shared brief note".to_string();
+                    if tile(ui, f(16. + 94. * 4., 84., 90., 61.), CREW, "users", "Crew", self.chosen == CREW, n == 0, status, tip) {
+                        self.chosen = CREW;
+                        self.notice.clear();
+                    }
+                    p.rect(f(17., 157., 466., 35.), 9, th.sunken, (1., th.line_soft), StrokeKind::Inside);
                     for (i, name) in ["Details", "Appearance", "Agent"].iter().enumerate() {
                         if action(ui, f(19. + 154. * i as f32, 159., 154., 31.), name, "", m.tab == i) {
                             m.tab = i;
@@ -632,25 +646,35 @@ impl App {
                         }
                     }
                 }
-                let chosen = self.chosen.min(3);
-                let names = ["Claude Code", "Codex", "Gemini", "Shell"];
+                let chosen = self.chosen.min(CREW);
+                let names = ["Claude Code", "Codex", "Gemini", "Shell", "Crew"];
                 if settings || m.tab == 0 {
                     let y = if settings { 114. } else { 335. };
                     if settings {
-                        text(&p, at(20., 75.), &short(&self.data.library.project, 42), 16., FG, true);
+                        text(&p, at(20., 75.), &short(&self.data.library.project, 42), 16., th.ink, true);
                         text(
                             &p,
                             at(20., 95.),
                             "New terminals inherit this folder. Active sessions stay where they are.",
                             13.,
-                            DIM,
+                            th.muted,
                             false,
                         );
+                    } else if chosen == CREW {
+                        text(&p, at(20., 215.), "Crew", 13., th.muted, true);
+                        p.text(
+                            at(481., 215.),
+                            Align2::RIGHT_CENTER,
+                            "Linked left to right · shared brief note",
+                            FontId::proportional(11.),
+                            th.muted,
+                        );
+                        crew_rows(ui, f(19., 229., 462., 104.), &members, &ready);
                     } else {
-                        text(&p, at(20., 215.), "Terminal name", 13., DIM, true);
+                        text(&p, at(20., 215.), "Terminal name", 13., th.muted, true);
                         edit(ui, f(19., 231., 462., 36.), &mut m.label, names[chosen]);
                         if chosen == 3 {
-                            text(&p, at(20., 285.), "Command", 13., DIM, true);
+                            text(&p, at(20., 285.), "Command", 13., th.muted, true);
                             edit(
                                 ui,
                                 f(19., 299., 462., 34.),
@@ -667,37 +691,31 @@ impl App {
                             } else {
                                 format!("{} is not installed on {}", names[chosen], if m.wsl { "this distribution" } else { "Windows" })
                             };
-                            text(&p, at(20., 285.), &what, 13., WARN, true);
+                            text(&p, at(20., 285.), &what, 13., th.warning, true);
                             if install_hint(ui, f(19., 299., 462., 34.), chosen, m.wsl, &ready[chosen]) {
                                 self.notice = "Install command copied · reopen this picker after installing".into();
                             }
                         } else {
-                            text(&p, at(20., 285.), "Role", 13., DIM, true);
+                            text(&p, at(20., 285.), "Role", 13., th.muted, true);
                             p.text(
                                 at(481., 285.),
                                 Align2::RIGHT_CENTER,
                                 "Shown on the pane · change it any time",
                                 FontId::proportional(11.),
-                                DIM,
+                                th.muted,
                             );
                             role_row(ui, f(19., 299., 462., 34.), m);
                         }
                     }
-                    text(&p, at(20., y + 25.), "Run in", 14., FG, true);
-                    p.rect_filled(f(221., y + 9., 260., 33.), 8, Color32::from_gray(18));
-                    if action(ui, f(223., y + 11., 128., 29.), "Windows", "", !m.wsl) {
-                        m.wsl = false;
-                        self.notice.clear();
-                    }
-                    if action(ui, f(351., y + 11., 128., 29.), "WSL", "", m.wsl) {
-                        m.wsl = true;
+                    text(&p, at(20., y + 25.), "Run in", 14., th.ink, true);
+                    if let Some(i) = segmented(ui, f(221., y + 9., 260., 33.), &[("", "Windows"), ("", "WSL")], m.wsl as usize, "setup-target") {
+                        m.wsl = i == 1;
                         self.notice.clear();
                     }
                     if m.wsl {
-                        text(&p, at(20., y + 61.), "Distribution", 13., DIM, false);
+                        text(&p, at(20., y + 61.), "Distribution", 13., th.muted, false);
                         let loading = providers::distros().is_none();
                         ui.scope_builder(UiBuilder::new().max_rect(f(221., y + 46., 260., 32.)), |ui| {
-                            ui.visuals_mut().clone_from(&Visuals::dark());
                             ui.spacing_mut().interact_size.y = 29.;
                             ComboBox::from_id_salt("distro")
                                 .width(260.)
@@ -717,19 +735,19 @@ impl App {
                                 });
                         });
                     } else {
-                        text(&p, at(20., y + 61.), "Local Windows process", 13., DIM, false);
+                        text(&p, at(20., y + 61.), "Local Windows process", 13., th.muted, false);
                     }
-                    text(&p, at(20., y + 91.), "Working directory", 13., DIM, true);
+                    text(&p, at(20., y + 91.), "Working directory", 13., th.muted, true);
                     edit(
                         ui,
                         f(19., y + 105., 361., 36.),
                         if m.wsl { &mut m.linux } else { &mut m.windows },
                         if m.wsl { "/home/user/project" } else { "Choose a folder" },
                     );
-                    if action(ui, f(386., y + 105., 95., 36.), "    Browse…", "", true) {
+                    let browse = Btn::new("folder-open", "Browse…").tone(Tone::Soft).sizes(15., 13.5).radius(10).tip("Pick the project root");
+                    if browse.show(ui, f(386., y + 105., 95., 36.)).clicked() {
                         self.notice = m.browse().err().unwrap_or_default();
                     }
-                    icon(&p, at(400., y + 123.), "folder-open", 15., FG);
                     if !settings {
                         toggle(ui, f(20., y + 149., 460., 27.), "Use as project default", &mut m.remember);
                     } else {
@@ -738,42 +756,53 @@ impl App {
                             at(20., y + 167.),
                             "Choose the repository root containing your code and project instructions.",
                             13.,
-                            DIM,
+                            th.muted,
                             false,
                         );
                     }
                 } else if m.tab == 1 {
-                    text(&p, at(20., 226.), "Terminal accent", 15., FG, true);
-                    for (i, c) in TINT.iter().enumerate() {
-                        let q = f(17. + 54. * i as f32, 250., 46., 46.);
-                        p.circle_filled(q.center(), 17., *c);
-                        let h = ui
-                            .interact(q, Id::new(("tint", i)), Sense::click())
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        if h.hovered() || h.has_focus() {
-                            p.circle_stroke(q.center(), 20., (1.5, if h.has_focus() { BLUE } else { DIM }));
+                    if chosen == CREW {
+                        text(&p, at(20., 226.), "Terminal accents", 15., th.ink, true);
+                        text(&p, at(20., 250.), "Each role gets its own accent: Planner blue, Builder green, Reviewer purple.", 13., th.muted, false);
+                        for (i, c) in [1usize, 0, 2].iter().enumerate() {
+                            p.circle_filled(at(34. + 40. * i as f32, 286.), 13., tint(*c));
                         }
-                        if h.clicked() {
-                            m.tint = i;
-                        }
-                        if m.tint == i {
-                            icon(&p, q.center(), "check", 18., FG);
+                    } else {
+                        text(&p, at(20., 226.), "Terminal accent", 15., th.ink, true);
+                        for i in 0..5 {
+                            let q = f(17. + 54. * i as f32, 250., 46., 46.);
+                            p.circle_filled(q.center(), 17., tint(i));
+                            let h = ui
+                                .interact(q, Id::new(("tint", i)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if h.hovered() || h.has_focus() {
+                                p.circle_stroke(q.center(), 20., (1.5, if h.has_focus() { th.accent } else { th.muted }));
+                            }
+                            if h.clicked() {
+                                m.tint = i;
+                            }
+                            if m.tint == i {
+                                icon(&p, q.center(), "check", 18., th.raised);
+                            }
                         }
                     }
-                    text(&p, at(20., 327.), "Terminal text", 15., FG, true);
+                    text(&p, at(20., 327.), "Terminal text", 15., th.ink, true);
                     for (i, s) in ["Regular", "Large", "Extra large"].iter().enumerate() {
                         if action(ui, f(19. + 155. * i as f32, 346., 151., 36.), s, "", m.font == i) {
                             m.font = i;
                         }
                     }
-                    p.rect_filled(f(19., 404., 462., 89.), 12, FIELD);
-                    p.rect_filled(f(19., 404., 5., 89.), 2, TINT[m.tint]);
+                    // Preview: the terminal screen stays dark in both themes.
+                    let preview = f(19., 404., 462., 89.);
+                    p.rect_filled(preview, 12, terminal::DARK);
+                    let accent = if chosen == CREW { tint(1) } else { tint(m.tint) };
+                    p.rect_filled(f(19., 404., 5., 89.), 2, accent);
                     p.text(
                         at(43., 447.),
                         Align2::LEFT_CENTER,
-                        format!("$ {}", names[chosen]),
+                        format!("$ {}", if chosen == CREW { "claude" } else { names[chosen] }),
                         FontId::monospace(13. + 2. * m.font as f32),
-                        FG,
+                        terminal::FG,
                     );
                 } else {
                     toggle(ui, f(20., 215., 458., 38.), "Live status", &mut m.monitor);
@@ -782,22 +811,25 @@ impl App {
                         at(20., 265.),
                         "The status chip in the title bar animates while the session works.",
                         13.,
-                        DIM,
+                        th.muted,
                         false,
                     );
-                    if chosen < 3 {
+                    if chosen < 3 || chosen == CREW {
                         toggle(ui, f(20., 308., 458., 38.), "Canvas access", &mut m.canvas);
-                        text(&p, at(20., 365.), "Allow this agent to read and edit the active project board.", 13., DIM, false);
-                        text(&p, at(20., 388.), "Each request applies as one edit you can undo or review.", 13., DIM, false);
-                        text(&p, at(20., 411.), "Toggle access later using the panel icon on the terminal.", 13., DIM, false);
+                        let who = if chosen == CREW { "these agents" } else { "this agent" };
+                        text(&p, at(20., 365.), &format!("Allow {who} to read and edit the active project board."), 13., th.muted, false);
+                        text(&p, at(20., 388.), "Each request applies as one edit you can undo or review.", 13., th.muted, false);
+                        text(&p, at(20., 411.), "Toggle access later using the panel icon on the terminal.", 13., th.muted, false);
+                        text(&p, at(20., 446.), "Linked agents can message each other; you approve every message.", 13., th.ink, false);
                     } else {
-                        text(&p, at(20., 320.), "Shell sessions accept input directly in the terminal.", 14., FG, false);
+                        text(&p, at(20., 320.), "Shell sessions accept input directly in the terminal.", 14., th.ink, false);
                     }
                 }
                 if !self.notice.is_empty() {
-                    text(&p, at(20., size.y - 20.), &short(&self.notice, 66), 13., Color32::LIGHT_RED, false);
+                    text(&p, at(20., size.y - 20.), &short(&self.notice, 66), 13., th.danger, false);
                 }
-                if go.clicked() && !blocked {
+                let enter = ctx.input(|i| i.key_pressed(Key::Enter)) && !ctx.wants_keyboard_input();
+                if (go.clicked() || enter) && !blocked {
                     if let Err(e) = self.confirm_setup(ctx) {
                         self.notice = e;
                     }
