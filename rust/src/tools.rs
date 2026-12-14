@@ -25,7 +25,7 @@ pub(crate) fn shape_kind(tool: usize) -> Option<usize> {
         _ => None,
     }
 }
-fn shape_tool(kind: usize) -> usize {
+pub(crate) fn shape_tool(kind: usize) -> usize {
     match kind {
         ELLIPSE => T_ELLIPSE,
         ARROW => T_ARROW,
@@ -37,69 +37,11 @@ pub(crate) fn takes_surface(tool: usize) -> bool {
     matches!(tool, PEN | HAND | ERASER | T_RECT | T_ELLIPSE | T_ARROW | T_TEXT)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Dock {
-    Tool(usize),
-    Shapes,
-    New(usize),
-    Import,
-}
-/// Dock buttons, left to right.
-pub(crate) const DOCK: [(&str, &str, Dock); 10] = [
-    ("mouse-pointer-2", "Select · V · Ctrl+' grid snap", Dock::Tool(SELECT)),
-    ("hand", "Hand · H, or hold Space", Dock::Tool(HAND)),
-    ("pencil", "Pen and highlighter · P", Dock::Tool(PEN)),
-    ("eraser", "Eraser · E", Dock::Tool(ERASER)),
-    ("square", "Shapes · R rectangle, O ellipse, A arrow", Dock::Shapes),
-    ("type", "Text · T", Dock::Tool(T_TEXT)),
-    ("link-2", "Link two items · L · repeat to remove", Dock::Tool(LINK)),
-    ("sticky-note", "New note · N", Dock::New(NOTE)),
-    ("notebook-pen", "New sketch · S", Dock::New(SKETCH)),
-    ("image-plus", "Import screenshots", Dock::Import),
-];
 const CLIP: &str = "folio-board:";
 /// Width of the floating style panel.
 pub(crate) const PANEL_W: f32 = 200.;
 
 impl App {
-    /// Spacing of dock buttons: 44 px, tightening in narrow windows so the dock fits.
-    pub(crate) fn dock_step(&self, r: Rect) -> f32 {
-        let room = self.viewport(r).width() - 24. - 128.;
-        (room / DOCK.len() as f32).clamp(34., 44.)
-    }
-    /// Icon, tooltip and active state of each dock button.
-    pub(crate) fn dock_items(&self) -> Vec<(&'static str, &'static str, bool)> {
-        DOCK.iter()
-            .map(|&(ic, tip, act)| match act {
-                Dock::Tool(t) => (
-                    if t == PEN && self.ed.pen.marker {
-                        "highlighter"
-                    } else {
-                        ic
-                    },
-                    tip,
-                    self.tool == t,
-                ),
-                Dock::Shapes => (
-                    model::glyph(self.ed.shape),
-                    tip,
-                    shape_kind(self.tool).is_some(),
-                ),
-                _ => (ic, tip, false),
-            })
-            .collect()
-    }
-    pub(crate) fn dock_press(&mut self, i: usize, ctx: &Context) {
-        self.reset();
-        match DOCK[i].2 {
-            Dock::Tool(t) => self.set_tool(t),
-            Dock::Shapes => self.set_tool(shape_tool(self.ed.shape)),
-            Dock::New(k) => {
-                let _ = self.add(k, ctx);
-            }
-            Dock::Import => self.pick(ctx),
-        }
-    }
     pub(crate) fn set_tool(&mut self, t: usize) {
         self.tool = t;
         self.ed.gesture = Gesture::Idle;

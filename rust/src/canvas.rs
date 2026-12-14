@@ -685,7 +685,7 @@ impl App {
             Color32::WHITE,
         );
         let gap = 23. * z.max(0.65);
-        let dot = Color32::from_black_alpha(if self.ed.grid { 62 } else { 39 });
+        let dot = if self.ed.grid { t().dot.gamma_multiply(1.5) } else { t().dot };
         for i in 0..=(r.width() / gap) as i32 {
             for j in 0..=(r.height() / gap) as i32 {
                 p.circle_filled(
