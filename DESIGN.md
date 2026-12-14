@@ -4,3 +4,4 @@ Treat visual design and interaction quality as acceptance criteria for every fea
 - Every clickable control needs a pointer, hover, press and visible keyboard focus. Give active tools persistent feedback. Use brief purposeful motion on click and pickup, immediate direct dragging and smooth ink. Keep text sharp as zoom changes. Respect reduced motion.
 - Show provider, role, progress, errors, direction of sharing and cancellation. No hidden sharing or silent retries.
 - Review a rendered board at normal and narrow sizes before claiming polish. Exercise hover, drag, click, zoom, drawing, restart and keyboard paths. Record gaps honestly in HANDOFF.md.
+Rust Studio direction takes priority. Read rust/DESIGN-STUDY.md. Favor inline controls, responsive side inspectors, animated teaching examples and restrained motion. Avoid OS-style forms that hide the canvas.

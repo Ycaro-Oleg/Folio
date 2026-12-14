@@ -1,0 +1,4 @@
+# Folio Studio
+Open U:\Personal TLDRAW\build\Folio Studio.exe. Tour introduces the example board. Select a card to edit it, drag to move, wheel to zoom, drag the background to pan. Choose Link and select two cards in order. Repeat to remove the link. Preview links animates connections in creation order. All interactions are offline. The inspector uses autosave. Avoid running multiple copies as they share data/studio.json. Keep backups. The Java build stores separate boards and remains the provider-enabled option.
+
+Build from PowerShell 7 with ./rust/build.ps1 on this machine. The local GNU toolchain uses U:\FolioToolchain and U:\FolioBuild (junction to build/rust). On a fresh machine install Rust stable and matching MinGW-w64 or MSVC build tools, adjust storage path in main.rs and run cargo build --release --locked in rust/. See DESIGN-STUDY.md for references and acceptance criteria.
