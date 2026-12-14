@@ -141,8 +141,6 @@ impl eframe::App for App {
                 self.reset();
             }
         }
-        // Dialog motion, overlays, and `notice` turned into toasts.
-        self.ux_end(ctx, r);
         if self.dirty {
             self.history = None;
         }
@@ -152,6 +150,9 @@ impl eframe::App for App {
         if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
             self.save_board()
         }
+        // Dialog motion, overlays, and `notice` turned into toasts (after service and save,
+        // so their messages show this frame).
+        self.ux_end(ctx, r);
         if !self.shot.is_empty() {
             // Frames can be a few ms apart: hold the last one until staged motion has settled.
             if self.frames < 144 || time > 1.8 {

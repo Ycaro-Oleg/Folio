@@ -255,6 +255,7 @@ impl App {
     }
     /// End of frame: dialog motion, overlays, notices to toasts, onboarding progress, toasts.
     pub(crate) fn ux_end(&mut self, ctx: &Context, r: Rect) {
+        let was_dirty = self.dirty;
         if let Some((pan, z)) = self.ux.frozen.take() {
             self.pan = pan;
             self.z = z;
@@ -280,6 +281,10 @@ impl App {
         self.ux
             .toasts
             .show(ctx, pos2(view.center().x, dock.top() - 12. - lift));
+        if self.dirty && !was_dirty {
+            // A command run from an overlay changed the board: save on the next frame.
+            ctx.request_repaint();
+        }
     }
     /// Turns `self.notice` into a toast. Dialogs show their notice inline instead, and the
     /// link tool shows it in the mode chip.

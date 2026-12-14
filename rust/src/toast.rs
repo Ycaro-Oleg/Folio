@@ -96,7 +96,11 @@ impl Toasts {
             .iter_mut()
             .find(|t| t.leaving.is_none() && t.text == text)
         {
-            t.count += 1;
+            // A notice re-set every frame (for example a failing save) only refreshes the toast;
+            // a repeat after it has been on screen for a moment counts.
+            if t.shown >= 0.5 {
+                t.count += 1;
+            }
             t.shown = 0.;
             t.kind = kind;
             return t.id;
@@ -283,6 +287,8 @@ mod tests {
         assert_eq!(s.push(ToastKind::Success, "Saved"), a);
         assert_eq!(s.list[0].count, 2);
         assert_eq!(s.list[0].shown, 0.);
+        s.push(ToastKind::Success, "Saved");
+        assert_eq!(s.list[0].count, 2, "an immediate repeat refreshes without counting");
         let life = s.list[0].life;
         s.tick(5. + life + 0.01, false);
         assert!(s.list[0].leaving.is_some(), "expired toasts start leaving");
