@@ -13,7 +13,7 @@ The board gets the most space and the most contrast. Chrome stays low, warm and 
 
 ## Tokens (rust/src/theme.rs)
 - `Theme` holds the surfaces (`paper`, `surface`, `raised`, `sunken`), text (`ink`, `muted`, `faint`), lines (`line`, `line_soft`), the accent (`accent`, `accent_hover`, `accent_ink`, `accent_soft`), status colors (`danger`, `warning`, `success`, `info` plus their soft fills), and the board colors (`dot`, `note`, `sheet`, `terminal`, `shadow`, `veil`).
-- **Paper** (light): cream grain, warm ink, forest green. **Night paper** (dark): warm charcoal (#23211E) rather than black, warm off-white ink, and a lifted mint green so the accent keeps its contrast. In Night paper, sketch sheets stay dimmed paper (`sheet`), so ink always matches the PNG that agents receive.
+- **Paper** (light): cream grain, warm ink, forest green. **Night paper** (dark): warm charcoal (#23211E) rather than black, warm off-white ink, and a lifted mint green so the accent keeps its contrast. In Night paper, cards and sketches go dark too, with light strokes; exported PNGs stay on Paper. Modules that still paint with the legacy Paper constants are recolored after each frame (`theme::remap_legacy`), so the whole window follows the theme until each module reads `t()`.
 - Spacing runs 4, 8, 12, 16, 24, 32. Radius runs 6, 10, 14, 20 and pill. Type runs 11 caps, 12, 13, 14 body, 15 heading, 19 title, 22 brand.
 - Elevation uses real blurred shadows at three levels: `e1` for the dock and cards, `e2` for popovers and toasts, `e3` for dialogs.
 
@@ -30,5 +30,5 @@ The board gets the most space and the most contrast. Chrome stays low, warm and 
 - The **empty state** shows a three-step onboarding card on empty boards. Steps you have already completed show a check.
 
 ## Acceptance
-Review every capture mode at 1220x770 and at 820x580 (`<mode> narrow`): paper, night, palette, help, toasts, welcome, settings, dialog, picker.
+Review every capture mode at 1220x770, at 820x580 (`<mode> narrow`) and in Night paper (`<mode> night`): paper, night, palette, help, toasts, welcome, settings, dialog, hover, tools, picker, links, bundle.
 Check clipping, alignment, contrast in both themes, focus rings during keyboard navigation, and that the board idles once animations settle.
