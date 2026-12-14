@@ -46,16 +46,14 @@ impl Role {
     }
     /// Role accent for the active theme: deep on Paper, lifted on Night paper.
     pub fn color(&self) -> Color32 {
-        let dark = t().dark;
-        let (paper, night) = match self {
-            Role::Planner => ((64, 92, 170), (140, 172, 238)),
-            Role::Builder => ((29, 104, 74), (118, 200, 150)),
-            Role::Reviewer => ((132, 66, 140), (206, 150, 216)),
-            Role::Researcher => ((150, 98, 18), (232, 182, 96)),
-            Role::Custom(_) => ((82, 90, 96), (172, 178, 184)),
+        let i = match self {
+            Role::Planner => 0,
+            Role::Builder => 1,
+            Role::Reviewer => 2,
+            Role::Researcher => 3,
+            Role::Custom(_) => 4,
         };
-        let (r, g, b) = if dark { night } else { paper };
-        Color32::from_rgb(r, g, b)
+        t().agents.role[i]
     }
     /// The starting role the picker suggests for a provider.
     pub fn suggested(kind: usize) -> Option<Role> {
@@ -70,30 +68,13 @@ impl Role {
 pub const PROVIDER_ICON: [&str; 4] = ["asterisk", "brain", "sparkle", "square-terminal"];
 /// Brand-neutral provider accents: Claude clay, Codex graphite, Gemini blue, shell olive.
 pub fn provider_color(kind: usize) -> Color32 {
-    const PAPER: [Color32; 4] = [
-        Color32::from_rgb(190, 94, 58),
-        Color32::from_rgb(46, 50, 56),
-        Color32::from_rgb(54, 104, 206),
-        Color32::from_rgb(108, 102, 81),
-    ];
-    const NIGHT: [Color32; 4] = [
-        Color32::from_rgb(226, 138, 102),
-        Color32::from_rgb(206, 210, 216),
-        Color32::from_rgb(128, 166, 240),
-        Color32::from_rgb(171, 163, 143),
-    ];
-    if t().dark {
-        NIGHT[kind.min(3)]
-    } else {
-        PAPER[kind.min(3)]
-    }
+    t().agents.provider[kind.min(3)]
 }
 /// The rounded provider mark: a filled tile with the provider glyph.
 pub fn provider_tile(p: &Painter, center: Pos2, size: f32, kind: usize) {
     let r = Rect::from_center_size(center, vec2(size, size));
     p.rect_filled(r, size * 0.29, provider_color(kind));
-    let ink = if t().dark { Color32::from_rgb(28, 27, 24) } else { t().surface };
-    icon(p, center, PROVIDER_ICON[kind.min(3)], size * 0.58, ink);
+    icon(p, center, PROVIDER_ICON[kind.min(3)], size * 0.58, t().agents.provider_ink);
 }
 /// Which header popover is open.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -153,6 +134,8 @@ pub struct Crew {
     pub relay: Relay,
     /// A message for the toast line, moved to the app notice each frame.
     pub notice: String,
+    /// A pane the board should glide to, asked for by a compact message notice.
+    pub zoom: Option<u64>,
     custom: String,
     /// Item ids on any board or in the trash. Records of other ids are not written.
     keep: Option<HashSet<u64>>,
@@ -315,12 +298,12 @@ pub fn resume_args(kind: usize, s: Option<&Session>, folder: &str, name: &str) -
 pub fn status_style(s: Option<Status>) -> (String, Color32) {
     let th = t();
     let soft = th.muted;
-    let ask = if th.dark { Color32::from_rgb(240, 152, 98) } else { Color32::from_rgb(184, 82, 28) };
+    let ask = th.agents.ask;
     match s {
         None => ("Not running".into(), soft),
         Some(Status::Starting) => ("Starting".into(), th.warning),
         Some(Status::Working) => ("Working".into(), th.success),
-        Some(Status::Waiting) => ("Waiting for input".into(), ask),
+        Some(Status::NeedsInput) => ("Needs input".into(), ask),
         Some(Status::Idle) => ("Idle".into(), soft),
         Some(Status::Exited(code)) => match code {
             Some(0) | None => ("Exited · 0".into(), soft),
@@ -333,6 +316,7 @@ pub fn status_style(s: Option<Status>) -> (String, Color32) {
 fn pill(ui: &mut Ui, p: &Painter, r: Rect, id: Id, fill: Color32, enabled: bool) -> Response {
     let res = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
     let res = if enabled {
+        ux::stop(ui, &res);
         res.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         res
@@ -345,6 +329,24 @@ fn pill(ui: &mut Ui, p: &Painter, r: Rect, id: Id, fill: Color32, enabled: bool)
         p.rect_stroke(r.expand(1.5), r.height() / 2. + 1.5, (1.2, t().accent), StrokeKind::Outside);
     }
     res
+}
+/// An icon button in a pane header, scaled with the board. `on` (canvas access granted, a
+/// popover open) shows a quiet accent wash and an accent glyph rather than a filled button.
+#[allow(clippy::too_many_arguments)]
+fn head_button(ui: &mut Ui, p: &Painter, r: Rect, z: f32, ic: &str, tip: &str, hint: &str, on: bool, salt: (&str, u64)) -> bool {
+    let th = t();
+    let rad = (9. * z).clamp(4., 14.) as u8;
+    let wash = motion::fade(ui.ctx(), Id::new(salt).with("on"), on, 0.14);
+    if wash > 0. {
+        p.rect_filled(r, rad, fade(th.accent_soft, wash));
+    }
+    // With the wash on, the button draws no glyph of its own; the accent one goes on top.
+    let glyph = if wash > 0. { "" } else { ic };
+    let res = Btn::icon(glyph).tip(tip).hint(hint).radius(rad).sizes(16. * z, 13. * z).id(salt).show(ui, r);
+    if wash > 0. {
+        icon(p, r.center(), ic, 16. * z, mix(th.ink, th.accent, wash));
+    }
+    res.clicked()
 }
 /// Draws the status indicator: bars while working, a pulse while starting, dots otherwise.
 fn indicator(p: &Painter, at: Pos2, s: Option<Status>, col: Color32, z: f32, t: f64, animate: bool) {
@@ -366,7 +368,7 @@ fn indicator(p: &Painter, at: Pos2, s: Option<Status>, col: Color32, z: f32, t: 
             p.circle_stroke(at, 4.2 * z, (1.6 * z, col.gamma_multiply(a)));
             p.circle_filled(at, 1.8 * z, col);
         }
-        Some(Status::Waiting) => {
+        Some(Status::NeedsInput) => {
             p.circle_filled(at, 3.8 * z, col);
             p.circle_stroke(at, 6. * z, (1. * z, col.gamma_multiply(0.45)));
         }
@@ -433,18 +435,12 @@ pub fn header(
     if interactive && live && roomy {
         if let Some(bridge) = term.as_deref_mut().and_then(|t| t.bridge.as_mut()) {
             let r = button(&mut right);
-            if btn(
-                ui,
-                r,
-                "panels-top-left",
-                "",
-                if bridge.enabled {
-                    "Canvas access on · click to pause"
-                } else {
-                    "Allow this agent to read and edit this board"
-                },
-                bridge.enabled,
-            ) {
+            let (tip, hint) = if bridge.enabled {
+                ("Canvas access on", "The agent can read and edit this board · click to pause")
+            } else {
+                ("Canvas access off", "Allow this agent to read and edit this board")
+            };
+            if head_button(ui, p, r, z, "panels-top-left", tip, hint, bridge.enabled, ("canvas-access", id)) {
                 bridge.enabled = !bridge.enabled;
                 *notice = if bridge.enabled {
                     "Canvas access on · ask the agent to use Folio canvas"
@@ -460,22 +456,45 @@ pub fn header(
     if interactive && kind < 3 && roomy {
         let r = button(&mut right);
         let open = crew.popover == Some((id, Pop::Handoffs));
-        if btn(ui, r, "history", "", "Handoff history", open) {
+        let hint = if open { "Close the list" } else { "Context, messages and screen reads this agent took part in" };
+        if head_button(ui, p, r, z, "history", "Handoff history", hint, open, ("handoff-history", id)) {
             crew.popover = if open { None } else { Some((id, Pop::Handoffs)) };
         }
         if received > 0 {
             let badge = r.right_top() + vec2(-2. * z, 4.5 * z);
             p.circle_filled(badge, 6.5 * z, th.surface);
-            p.circle_filled(badge, 5.5 * z, if open { th.accent_ink } else { th.accent });
-            p.text(
-                badge,
-                Align2::CENTER_CENTER,
-                received.min(9).to_string(),
-                font(8.5 * z, true),
-                if open { th.accent } else { th.accent_ink },
-            );
+            p.circle_filled(badge, 5.5 * z, th.accent);
+            p.text(badge, Align2::CENTER_CENTER, received.min(9).to_string(), font(8.5 * z, true), th.accent_ink);
         }
         history = Some(r);
+    }
+    // Outbox: this agent's messages still waiting for approval or delivery.
+    let outbox: Vec<(String, bool)> = crew
+        .relay
+        .queue
+        .iter()
+        .filter(|m| m.from.id == id && m.state.open())
+        .map(|m| (m.to.label(), m.state == crate::relay::State::Pending))
+        .collect();
+    if !outbox.is_empty() && z >= 0.4 {
+        let tint = if outbox.iter().any(|m| m.1) { th.warning } else { th.accent };
+        let count = outbox.len().to_string();
+        let w = measure(&ctx, &count, 11. * z, true) + 30. * z;
+        right -= w + 4. * z;
+        let r = Rect::from_min_size(pos2(right + 2. * z, cy - 11. * z), vec2(w, 22. * z));
+        p.rect_filled(r, 11. * z, fade(tint, 0.14));
+        icon(p, r.left_center() + vec2(12. * z, 0.), "send-horizontal", 12. * z, tint);
+        p.text(r.left_center() + vec2(22. * z, 0.), Align2::LEFT_CENTER, &count, font(11. * z, true), tint);
+        let lines: Vec<String> = outbox
+            .iter()
+            .map(|(to, pending)| format!("To {to} · {}", if *pending { "needs approval" } else { "on its way" }))
+            .collect();
+        let title = match outbox.len() {
+            1 => "1 message waiting".to_string(),
+            n => format!("{n} messages waiting"),
+        };
+        ui.interact(r, Id::new(("outbox", id)), Sense::hover())
+            .on_hover_ui(move |ui| tip_ui(ui, &title, &lines.join("\n"), ""));
     }
     // Left cluster: name, role, status. Collapse the role and chip before the name.
     let x0 = tile.right() + 9. * z;
@@ -556,7 +575,7 @@ pub fn header(
     }
     let detail = match status {
         Some(Status::Exited(Some(c))) => format!("Exited with code {c}"),
-        Some(Status::Waiting) => "The agent is asking a question or waiting for approval".into(),
+        Some(Status::NeedsInput) => "The agent is asking a question or waiting for approval".into(),
         Some(Status::Working) => "Producing output".into(),
         Some(Status::Starting) => "Starting up".into(),
         Some(Status::Idle) => "Ready for your next message".into(),
@@ -620,6 +639,9 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                 let res = ui
                     .interact(row, Id::new(("role-opt", id, y as i32)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                if !custom {
+                    ux::stop(ui, &res);
+                }
                 let selected = match (&opt, &current) {
                     (Some(Role::Custom(_)), Some(Role::Custom(_))) => true,
                     (a, b) => a == b,
@@ -630,7 +652,7 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                     p.rect_filled(row, 8, if selected { th.accent_soft } else { fade(th.hover, hover) });
                 }
                 if res.has_focus() {
-                    p.rect_stroke(row, 8, (1.2, th.accent), StrokeKind::Inside);
+                    focus_ring_inside(p, row, 8);
                 }
                 let (glyph, tint, label) = match &opt {
                     Some(r) => (r.icon(), r.color(), r.name().to_string()),
@@ -647,6 +669,7 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                             .char_limit(24)
                             .font(FontId::proportional(14.)),
                     );
+                    ux::text_stop(ui, &edit);
                     if edit.changed() && !crew.custom.trim().is_empty() {
                         crew.roles.insert(id, Role::Custom(crew.custom.trim().to_string()));
                     }
@@ -964,6 +987,7 @@ impl App {
         ctx.layer_painter(LayerId::new(Order::Middle, Id::new("shade")))
             .rect_filled(r, 0, th.veil);
         let stopping = self.crew.quitting.is_some();
+        let waiting = self.crew.relay.queue.iter().filter(|m| m.state.open()).count();
         Area::new(Id::new("quit-dialog"))
             .order(Order::Foreground)
             .fixed_pos(boxr.min)
@@ -985,10 +1009,15 @@ impl App {
                 text(
                     &p,
                     at(24., 68.),
-                    if stopping {
-                        "Asking each session to stop · Ctrl+C, then close"
+                    &if stopping {
+                        "Asking each session to stop · Ctrl+C, then close".to_string()
+                    } else if waiting > 0 {
+                        format!(
+                            "The layout is saved. {waiting} message{} not sent yet will be dropped.",
+                            if waiting == 1 { "" } else { "s" }
+                        )
                     } else {
-                        "The layout is saved. Each session gets Ctrl+C before it closes."
+                        "The layout is saved. Each session gets Ctrl+C before it closes.".to_string()
                     },
                     14.,
                     th.muted,
@@ -1034,7 +1063,14 @@ impl App {
                 }
                 let bottom = size.y - 58.;
                 let cancel = !stopping
-                    && (btn(ui, Rect::from_min_size(at(181., bottom), vec2(108., 38.)), "", "Cancel", "", false)
+                    && (Btn::new("", "Cancel")
+                        .tone(Tone::Soft)
+                        .radius(12)
+                        .tip("Keep the sessions running")
+                        .key("Esc")
+                        .id("quit-cancel")
+                        .show(ui, Rect::from_min_size(at(181., bottom), vec2(108., 38.)))
+                        .clicked()
                         || ctx.input(|i| i.key_pressed(Key::Escape)));
                 if cancel {
                     self.dialog = None;
@@ -1047,13 +1083,29 @@ impl App {
                 } else {
                     "End sessions".into()
                 };
-                if btn(ui, Rect::from_min_size(at(295., bottom), vec2(151., 38.)), "", &label, "", true) && !stopping {
-                    for t in self.terms.values_mut() {
-                        t.stop();
-                    }
-                    self.crew.quitting = Some(time + 2.6);
+                let end = Btn::new("", &label)
+                    .tone(Tone::Primary)
+                    .radius(12)
+                    .tip("Send Ctrl+C to every session, then close Folio")
+                    .key("Enter")
+                    .enabled(!stopping)
+                    .id("quit-end")
+                    .show(ui, Rect::from_min_size(at(295., bottom), vec2(151., 38.)))
+                    .clicked()
+                    || (!stopping && ctx.input(|i| i.key_pressed(Key::Enter)));
+                if end && !stopping {
+                    self.end_sessions(time);
                 }
             });
+    }
+    /// Starts closing: messages that were not typed yet are dropped (never typed into a pane
+    /// that is shutting down), then every session gets Ctrl+C.
+    pub fn end_sessions(&mut self, time: f64) {
+        self.crew.relay.revoke(|_| Some("Folio closed before it was sent"));
+        for t in self.terms.values_mut() {
+            t.stop();
+        }
+        self.crew.quitting = Some(time + 2.6);
     }
     /// The `agents` capture: two real agent sessions with roles, a context handoff in
     /// flight along the links, the Planner's message to the Builder waiting on its approval

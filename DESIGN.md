@@ -24,7 +24,7 @@ These are the owner's requirements. Treat visual design and interaction quality 
 
 ## Agents and sharing
 
-- Show each agent's provider, role, live status (Starting, Working, Waiting for input, Idle, Exited), errors, the direction of every handoff, and how to cancel or restart.
+- Show each agent's provider, role, live status (Starting, Working, Needs input, Idle, Exited), errors, the direction of every handoff, and how to cancel or restart.
 - Context moves only along links the user drew. Before sending, show the destination folder and the exact notes, images and screen snapshots that will be sent. No hidden sharing, background forwarding or silent retries.
 - Agent edits to the board are visible as one step with Undo and Review.
 

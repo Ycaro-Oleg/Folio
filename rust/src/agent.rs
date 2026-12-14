@@ -526,6 +526,13 @@ impl App {
     /// delivery and keeps crew records in step with the boards.
     pub fn service(&mut self, ctx: &Context) {
         self.crew_upkeep();
+        if let Some(id) = self.crew.zoom.take() {
+            // A compact message notice asked for its pane: glide to a zoom where the card fits.
+            if let Some(b) = self.data.items.iter().find(|o| o.id == id).map(|o| o.rect()) {
+                self.ed.goal = Some(self.framing(ctx.screen_rect(), b.expand(48.), 1.));
+                ctx.request_repaint();
+            }
+        }
         let requests: Vec<_> = self
             .terms
             .iter()

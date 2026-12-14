@@ -11,7 +11,7 @@ Folio is a single native executable (Rust, egui). No browser, no account, no tel
 ## Highlights
 
 - **Infinite paper canvas.** Smooth, tapered ink with six warm colors and a highlighter, shapes, arrows, text, sticky notes, sketch sheets and images. Selection with snapping guides, undo and redo for everything.
-- **Real agent terminals.** Claude Code, Codex, Gemini CLI, PowerShell and WSL Bash run in resizable ConPTY panes with full color, mouse support, selection and scrollback. Each agent has a role (Planner, Builder, Reviewer, Researcher or your own) and a live status: Starting, Working, Waiting for input, Idle or Exited.
+- **Real agent terminals.** Claude Code, Codex, Gemini CLI, PowerShell and WSL Bash run in resizable ConPTY panes with full color, mouse support, selection and scrollback. Each agent has a role (Planner, Builder, Reviewer, Researcher or your own) and a live status: Starting, Working, Needs input, Idle or Exited.
 - **Explicit links.** Context flows only along links. Before anything reaches an agent, a review sheet shows the destination folder, every note and image, and the task text. Particles travel along the links as context moves, and each agent keeps a handoff history.
 - **Optional canvas access.** Turn it on for one agent and it can read the board and add notes, sketches and links through a local MCP server. Every agent edit applies as one step with a banner: Undo restores the board, Review highlights what changed.
 - **A library that keeps up.** Projects in nested folders, search, inline rename, drag and drop, a recoverable trash, PNG and portable `.folio` export.

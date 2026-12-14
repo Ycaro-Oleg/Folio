@@ -435,6 +435,16 @@ impl App {
     /// the board (cancel the gesture, clear the selection, leave the tool). Dialogs close
     /// themselves and a focused terminal receives the key.
     pub(crate) fn escape_layer(&mut self, ctx: &Context) {
+        let editing = self.crew.relay.draft.is_some() && ctx.memory(|m| m.has_focus(crate::relay::edit_id()));
+        if self.dialog.is_none() && editing && !self.ux.overlay_open() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            // Editing a message on an approval card: Escape cancels the edit only. The card,
+            // the terminal underneath and the board keep their state.
+            self.crew.relay.draft = None;
+            ctx.memory_mut(|m| m.surrender_focus(crate::relay::edit_id()));
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            self.ux.esc_taken = true;
+            return;
+        }
         if self.dialog.is_some()
             || (self.terminal_keys() && !self.ux.overlay_open())
             || !ctx.input(|i| i.key_pressed(Key::Escape))
