@@ -763,7 +763,7 @@ impl App {
         let t = ctx.input(|i| i.time);
         flow::start_context(&mut self.crew, &self.data, 3, t);
         flow::start_context(&mut self.crew, &self.data, 4, t);
-        self.crew.popover = Some((4, Pop::Handoffs));
+        self.crew.popover = Some(if self.shot == "agents-roles" { (3, Pop::Roles) } else { (4, Pop::Handoffs) });
         self.focus = Some(4);
         self.fit(ctx.screen_rect());
     }
@@ -796,7 +796,7 @@ impl App {
         let time = ctx.input(|i| i.time);
         let step = match self.shot.as_str() {
             "shell" => Some(3.2),
-            "agents-edit" | "quit" => Some(7.5),
+            "agents-edit" | "agents-roles" | "quit" => Some(7.5),
             _ => None,
         };
         if self.crew.capture == 0 {
@@ -831,6 +831,12 @@ impl App {
                 // Captures never save, so keep the undo snapshot that a save would settle.
                 self.dirty = false;
                 self.fit(ctx.screen_rect());
+            }
+            "agents-roles" => {
+                // Shows the exited state: chip with the exit code and the restart overlay.
+                if let Some(t) = self.terms.get_mut(&4) {
+                    t.kill();
+                }
             }
             "quit" => {
                 self.crew.popover = None;

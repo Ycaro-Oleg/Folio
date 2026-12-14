@@ -183,7 +183,7 @@ fn main() -> eframe::Result {
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle" | "agents" | "agents-narrow" | "agents-edit" | "install" | "quit" | "picker-narrow"
+                "paper" | "picker" | "shell" | "links" | "bundle" | "agents" | "agents-narrow" | "agents-edit" | "agents-roles" | "install" | "quit" | "picker-narrow"
             )
         })
         .unwrap_or_default();
