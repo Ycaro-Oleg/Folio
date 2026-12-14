@@ -1,0 +1,361 @@
+use eframe::egui::*;
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+};
+pub const NAMES: [&str; 4] = ["Claude", "Codex", "Gemini", "PowerShell"];
+pub const ROOT: &str = "U:/Personal TLDRAW";
+fn command(k: usize) -> (PathBuf, Vec<PathBuf>) {
+    let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+    let app = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+    let root = Path::new(ROOT);
+    match k{
+  0=>(home.join(".local/bin/claude.exe"),vec![]),
+  1=>(app.join("npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),vec![]),
+  2=>(root.join("build/runtime/node_modules/node-win-x64/bin/node.exe"),vec![root.join("build/providers/node_modules/@google/gemini-cli/bundle/gemini.js")]),
+  _=>(PathBuf::from("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"),vec!["-NoLogo".into(),"-NoProfile".into()])
+ }
+}
+type Output = Arc<Mutex<Box<dyn Write + Send>>>;
+pub struct Terminal {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    writer: Output,
+    parser: Arc<Mutex<vt100::Parser>>,
+    size: (u16, u16),
+    pub ended: bool,
+}
+fn size(r: u16, c: u16) -> PtySize {
+    PtySize {
+        rows: r,
+        cols: c,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+impl Terminal {
+    pub fn spawn(k: usize, folder: &Path, ctx: Context, version: bool) -> Result<Self, String> {
+        let (exe, args) = command(k);
+        if !folder.is_dir() {
+            return Err("Choose an existing working directory".into());
+        }
+        if !exe.exists() {
+            return Err(format!("Missing {}", exe.display()));
+        }
+        let pair = native_pty_system()
+            .openpty(size(24, 80))
+            .map_err(|e| e.to_string())?;
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.args(args);
+        cmd.cwd(folder);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        if version {
+            cmd.arg("--version");
+        }
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = Arc::new(Mutex::new(
+            pair.master.take_writer().map_err(|e| e.to_string())?,
+        ));
+        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        drop(pair.slave);
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 2500)));
+        let state = parser.clone();
+        let output = writer.clone();
+        thread::spawn(move || {
+            let mut buf = [0; 16384];
+            let mut tail = Vec::new();
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut parser = state.lock().unwrap();
+                let mut start = 0;
+                for (i, &b) in buf[..n].iter().enumerate() {
+                    if b == 27 {
+                        tail.clear();
+                    }
+                    if b == 27 || !tail.is_empty() {
+                        tail.push(b);
+                    }
+                    let response = match tail.as_slice() {
+                        b"\x1b[6n" => {
+                            parser.process(&buf[start..=i]);
+                            start = i + 1;
+                            let (r, c) = parser.screen().cursor_position();
+                            Some(format!("\x1b[{};{}R", r + 1, c + 1))
+                        }
+                        b"\x1b[c" | b"\x1b[0c" => Some("\x1b[?1;2c".to_owned()),
+                        b"\x1b[>c" => Some("\x1b[>0;10;1c".to_owned()),
+                        b"\x1b]11;?\x07" | b"\x1b]11;?" => {
+                            Some("\x1b]11;rgb:2020/2222/2020\x07".to_owned())
+                        }
+                        _ => None,
+                    };
+                    if let Some(s) = response {
+                        let _ = output.lock().unwrap().write_all(s.as_bytes());
+                        tail.clear();
+                    }
+                    if tail.len() > 24 {
+                        tail.clear()
+                    }
+                }
+                parser.process(&buf[start..n]);
+                drop(parser);
+                ctx.request_repaint();
+            }
+            ctx.request_repaint();
+        });
+        Ok(Self {
+            master: pair.master,
+            child,
+            writer,
+            parser,
+            size: (24, 80),
+            ended: false,
+        })
+    }
+    #[cfg(test)]
+    pub fn contains(&self, text: &str) -> bool {
+        self.parser
+            .lock()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains(text)
+    }
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        if self.size != (rows, cols) && self.master.resize(size(rows, cols)).is_ok() {
+            self.size = (rows, cols);
+            self.parser.lock().unwrap().set_size(rows, cols);
+        }
+    }
+    pub fn send(&self, bytes: &[u8]) -> Result<(), String> {
+        if self.ended {
+            return Err("Session closed".into());
+        }
+        self.parser.lock().unwrap().set_scrollback(0);
+        self.writer
+            .lock()
+            .unwrap()
+            .write_all(bytes)
+            .map_err(|e| e.to_string())
+    }
+    pub fn paste(&self, s: &str) -> Result<(), String> {
+        let bracket = self.parser.lock().unwrap().screen().bracketed_paste();
+        if bracket {
+            self.send(format!("\x1b[200~{}\x1b[201~", s.replace('\x1b', "")).as_bytes())
+        } else {
+            self.send(s.as_bytes())
+        }
+    }
+    pub fn keyboard(&self, ctx: &Context) -> Result<(), String> {
+        let app = self.parser.lock().unwrap().screen().application_cursor();
+        for e in ctx.input(|i| i.events.clone()) {
+            match e {
+                Event::Text(t) => self.send(t.as_bytes())?,
+                Event::Paste(s) => self.paste(&s)?,
+                Event::Copy => self.send(&[3])?,
+                Event::Cut => self.send(&[24])?,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    if modifiers.ctrl && matches!(key, Key::C | Key::V | Key::X) {
+                        continue;
+                    }
+                    if modifiers.ctrl && key.name().len() == 1 {
+                        let c = key.name().as_bytes()[0].to_ascii_uppercase();
+                        if c.is_ascii_uppercase() {
+                            self.send(&[c - 64])?;
+                            continue;
+                        }
+                    }
+                    let s = match key {
+                        Key::Enter => "\r",
+                        Key::Escape => "\x1b",
+                        Key::Tab => "\t",
+                        Key::Backspace => "\x7f",
+                        Key::Delete => "\x1b[3~",
+                        Key::Home => "\x1b[H",
+                        Key::End => "\x1b[F",
+                        Key::PageUp => "\x1b[5~",
+                        Key::PageDown => "\x1b[6~",
+                        Key::ArrowUp => {
+                            if app {
+                                "\x1bOA"
+                            } else {
+                                "\x1b[A"
+                            }
+                        }
+                        Key::ArrowDown => {
+                            if app {
+                                "\x1bOB"
+                            } else {
+                                "\x1b[B"
+                            }
+                        }
+                        Key::ArrowRight => {
+                            if app {
+                                "\x1bOC"
+                            } else {
+                                "\x1b[C"
+                            }
+                        }
+                        Key::ArrowLeft => {
+                            if app {
+                                "\x1bOD"
+                            } else {
+                                "\x1b[D"
+                            }
+                        }
+                        _ => continue,
+                    };
+                    self.send(s.as_bytes())?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    pub fn paint(&mut self, p: &Painter, r: Rect, z: f32, focus: bool, scroll: f32) {
+        self.ended = self.ended || self.child.try_wait().ok().flatten().is_some();
+        let font = FontId::monospace(13. * z);
+        let w = p.ctx().fonts(|f| f.glyph_width(&font, 'M'));
+        let h = 16. * z;
+        self.resize(
+            (r.height() / h).floor().max(4.) as u16,
+            (r.width() / w).floor().max(10.) as u16,
+        );
+        let mut data = self.parser.lock().unwrap();
+        if scroll != 0. {
+            let old = data.screen().scrollback();
+            data.set_scrollback((old as i32 + (scroll / 10.).round() as i32).max(0) as usize);
+        }
+        let s = data.screen();
+        let p = p.with_clip_rect(p.clip_rect().intersect(r));
+        for row in 0..self.size.0 {
+            for col in 0..self.size.1 {
+                let Some(c) = s.cell(row, col) else { continue };
+                let xy = r.min + vec2(col as f32 * w, row as f32 * h);
+                let area = Rect::from_min_size(xy, vec2(w, h));
+                let mut fg = color(c.fgcolor(), Color32::from_rgb(232, 233, 224));
+                let mut bg = color(c.bgcolor(), DARK);
+                if c.inverse() {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if bg != DARK {
+                    p.rect_filled(area, 0, bg);
+                }
+                if c.has_contents() && !c.is_wide_continuation() {
+                    p.text(xy, Align2::LEFT_TOP, c.contents(), font.clone(), fg);
+                }
+                if focus
+                    && !s.hide_cursor()
+                    && s.scrollback() == 0
+                    && s.cursor_position() == (row, col)
+                {
+                    p.line_segment(
+                        [area.left_bottom(), area.right_bottom()],
+                        (2., Color32::LIGHT_GREEN),
+                    );
+                }
+            }
+        }
+    }
+}
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _ = self.child.kill();
+        }
+    }
+}
+pub const DARK: Color32 = Color32::from_rgb(32, 34, 32);
+fn color(c: vt100::Color, default: Color32) -> Color32 {
+    match c {
+        vt100::Color::Default => default,
+        vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+        vt100::Color::Idx(a) => {
+            if a < 16 {
+                let [r, g, b] = [
+                    [44, 45, 42],
+                    [246, 119, 103],
+                    [154, 214, 149],
+                    [241, 209, 121],
+                    [134, 182, 247],
+                    [215, 158, 241],
+                    [130, 219, 221],
+                    [219, 220, 210],
+                    [152, 156, 145],
+                    [255, 150, 132],
+                    [174, 239, 160],
+                    [248, 229, 144],
+                    [170, 195, 252],
+                    [230, 183, 255],
+                    [163, 238, 233],
+                    [252, 250, 242],
+                ][a as usize];
+                Color32::from_rgb(r, g, b)
+            } else if a >= 232 {
+                Color32::from_gray(8 + 10 * (a - 232))
+            } else {
+                let n = a - 16;
+                let t = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+                Color32::from_rgb(t(n / 36), t(n / 6 % 6), t(n % 6))
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pty() {
+        for k in [3, 0, 1, 2] {
+            let mut t = Terminal::spawn(k, Path::new(ROOT), Context::default(), k != 3).unwrap();
+            t.resize(28, 94);
+            if k == 3 {
+                t.send(b"Write-Output (41+1); exit\r").unwrap();
+            }
+            for _ in 0..240 {
+                if t.child.try_wait().unwrap().is_some() {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(100))
+            }
+            thread::sleep(std::time::Duration::from_millis(160));
+            let txt = t.parser.lock().unwrap().screen().contents();
+            println!("{} {}", NAMES[k], txt.chars().take(185).collect::<String>());
+            assert!(txt.contains(if k == 3 { "42" } else { "." }));
+            assert!(t.child.try_wait().unwrap().unwrap().success());
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn interactive_startup_no_prompt() {
+    for k in 0..3 {
+        let path = Path::new(ROOT).join("build/terminal-qa");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut t = Terminal::spawn(k, &path, Context::default(), false).unwrap();
+        t.resize(27, 88);
+        let mut visible = false;
+        for _ in 0..100 {
+            thread::sleep(std::time::Duration::from_millis(150));
+            let txt = t.parser.lock().unwrap().screen().contents();
+            if txt.trim().len() > 55 {
+                visible = true;
+                break;
+            }
+        }
+        let alive = t.child.try_wait().unwrap().is_none();
+        println!("{} running={alive} rendered={visible}", NAMES[k]);
+        assert!(alive && visible);
+    }
+}

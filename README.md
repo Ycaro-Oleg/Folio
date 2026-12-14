@@ -1,3 +1,7 @@
+# Folio Paper
+
+Open build/Folio Paper.exe. See [Paper guide](rust/README.md) for the current Rust app. Everything below is archived Java documentation.
+
 # Folio
 A personal Windows whiteboard with explicit agent handoffs. Open Launch.cmd or Folio.exe inside the latest packaged build. Keep the surrounding runtime and folder structure intact. No browser or separate runtime install needed.
 
@@ -17,3 +21,4 @@ Providers registers a trusted local executable. Supply the full path on the firs
 Folders are logical groups in data/boards.bin. Merge folders moves boards and suffixes duplicate names. It does not merge filesystem repositories or sync changes between copies. Back up data while closed. previous.bin holds the preceding save. Data is private to this installation, unencrypted, and ignored by Git. Never load untrusted data files.
 Use PowerShell 7 and JDK 17 in the project root. Run ./build.ps1 for checks or ./build.ps1 -Package for a fresh bundled build and updated Launch.cmd. Packaging keeps previous builds. For source debugging run java -cp build/classes Board from the root after compiling. Do not launch two copies.
 See HANDOFF.md for continuity.
+

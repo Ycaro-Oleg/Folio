@@ -1,782 +1,1305 @@
 #![windows_subsystem = "windows"]
+mod terminal;
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
-const BG: Color32 = Color32::from_rgb(21, 23, 28);
-const PANEL: Color32 = Color32::from_rgb(31, 34, 41);
-const EDGE: Color32 = Color32::from_rgb(57, 61, 72);
-const WHITE: Color32 = Color32::from_rgb(242, 244, 248);
-const SUB: Color32 = Color32::from_rgb(169, 176, 192);
-const GREEN: Color32 = Color32::from_rgb(161, 234, 197);
-const PURPLE: Color32 = Color32::from_rgb(184, 174, 255);
-const GOLD: Color32 = Color32::from_rgb(255, 209, 141);
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+use terminal::{Terminal, NAMES, ROOT};
+const PAPER: Color32 = Color32::from_rgb(249, 240, 211);
+const CARD: Color32 = Color32::from_rgb(255, 251, 236);
+const INK: Color32 = Color32::from_rgb(51, 51, 39);
+const SOFT: Color32 = Color32::from_rgb(108, 102, 81);
+const LINE: Color32 = Color32::from_rgb(211, 199, 162);
+const GREEN: Color32 = Color32::from_rgb(29, 94, 73);
+const HOVER: Color32 = Color32::from_rgb(238, 230, 202);
+fn rr(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
-fn label(p: &Painter, c: Pos2, a: Align2, s: &str, size: f32, col: Color32, bold: bool) {
-    let family = if bold {
-        FontFamily::Name("bold".into())
-    } else {
-        FontFamily::Proportional
-    };
-    p.text(c, a, s, FontId::new(size, family), col);
+fn text(p: &Painter, at: Pos2, s: &str, size: f32, col: Color32, bold: bool) {
+    p.text(
+        at,
+        Align2::LEFT_CENTER,
+        s,
+        FontId::new(
+            size,
+            if bold {
+                FontFamily::Name("bold".into())
+            } else {
+                FontFamily::Proportional
+            },
+        ),
+        col,
+    );
 }
-fn boxy(p: &Painter, r: Rect, rad: u8, bg: Color32, line: Color32) {
-    p.rect(r, rad, bg, Stroke::new(1_f32, line), StrokeKind::Inside);
+fn icon(p: &Painter, at: Pos2, s: &str, size: f32, col: Color32) {
+    static CODES: OnceLock<HashMap<String, u32>> = OnceLock::new();
+    let map = CODES
+        .get_or_init(|| serde_json::from_str(include_str!("../assets/codepoints.json")).unwrap());
+    let ch = char::from_u32(*map.get(s).unwrap_or(&57400)).unwrap();
+    p.text(
+        at,
+        Align2::CENTER_CENTER,
+        ch,
+        FontId::new(size, FontFamily::Name("lucide".into())),
+        col,
+    );
 }
-fn button(ui: &mut Ui, r: Rect, s: &str, active: bool) -> bool {
+fn surface(p: &Painter, r: Rect, rad: u8, c: Color32, edge: Color32) {
+    for i in 1..=6 {
+        p.rect_filled(
+            r.translate(vec2(0., 3.)).expand(i as f32 * 1.4),
+            rad,
+            Color32::from_black_alpha(3),
+        );
+    }
+    p.rect(r, rad, c, Stroke::new(1_f32, edge), StrokeKind::Inside);
+}
+fn btn(ui: &mut Ui, r: Rect, ic: &str, title: &str, tip: &str, active: bool) -> bool {
     let res = ui
         .interact(
             r,
-            ui.id().with((s, r.min.x as i32, r.min.y as i32)),
+            ui.id().with((ic, tip, r.min.x as i32, r.min.y as i32)),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand);
-    let a = ui
+    let hover = ui
         .ctx()
-        .animate_bool_with_time(res.id.with("hover"), res.hovered(), 0.115);
-    let d = ui.ctx().animate_bool_with_time(
-        res.id.with("down"),
-        res.is_pointer_button_down_on(),
-        0.075,
-    );
-    let bg = if active { GREEN } else { PANEL };
-    let r = r.shrink(d * 1.6);
-    boxy(
-        ui.painter(),
+        .animate_bool_with_time(res.id.with(1), res.hovered(), 0.11);
+    let down =
+        ui.ctx()
+            .animate_bool_with_time(res.id.with(2), res.is_pointer_button_down_on(), 0.07);
+    let r = r.shrink(down * 1.5);
+    let p = ui.painter();
+    let col = if active { CARD } else { INK };
+    p.rect_filled(
         r,
-        10,
-        bg,
-        if res.has_focus() {
-            PURPLE
-        } else if active {
+        15,
+        if active {
             GREEN
         } else {
-            EDGE
+            Color32::from_black_alpha((hover * 17.) as u8)
         },
     );
-    ui.painter()
-        .rect_filled(r, 10, Color32::from_white_alpha((a * 24.) as u8));
-    label(
-        ui.painter(),
-        r.center(),
-        Align2::CENTER_CENTER,
-        s,
-        14.,
-        if active { BG } else { WHITE },
-        true,
-    );
-    res.clicked()
-}
-fn emblem(p: &Painter, c: Pos2, k: usize, z: f32) {
-    let tint = [GOLD, GREEN, PURPLE][k % 3];
-    for i in 0..(if k == 0 { 3 } else { 8 }) {
-        let a = i as f32 * std::f32::consts::TAU / 8.;
-        let v = Vec2::angled(a);
-        if k == 0 {
-            let q = c + vec2(0., (i as f32 - 1.) * 6. * z);
-            p.line_segment(
-                [q - vec2(9. * z, 0.), q + vec2((9. - 3. * i as f32) * z, 0.)],
-                (3. * z, tint),
-            );
-        } else if k == 1 {
-            p.line_segment([c + v * 4. * z, c + v * 12. * z], (3. * z, tint));
-        } else {
-            p.circle_filled(c + v * 8. * z, 3.8 * z, tint);
-        }
+    if active {
+        p.rect_filled(r, 15, Color32::from_white_alpha((hover * 25.) as u8));
     }
+    if res.has_focus() {
+        p.rect_stroke(r, 15, (1., LINE), StrokeKind::Inside);
+    }
+    if title.is_empty() {
+        icon(p, r.center(), ic, 17., col);
+    } else if ic.is_empty() {
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(14.),
+            col,
+        );
+    } else {
+        icon(p, r.left_center() + vec2(18., 0.), ic, 16., col);
+        text(p, r.left_center() + vec2(33., 0.), title, 14., col, true);
+    }
+    let clicked = res.clicked();
+    if !tip.is_empty() {
+        res.on_hover_text(tip);
+    }
+    clicked
 }
-#[derive(Serialize, Deserialize, Clone)]
-struct Node {
-    title: String,
-    body: String,
-    kind: usize,
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Item {
+    id: u64,
     x: f32,
     y: f32,
+    w: f32,
+    h: f32,
+    kind: usize,
+    folder: String,
+    body: String,
+    lines: Vec<Vec<[f32; 2]>>,
 }
-fn seed() -> Vec<Node> {
-    [
-        (
-            "The brief",
-            "Create a field guide to the night sky for first-time observers.",
-            -380.,
-            -105.,
-        ),
-        (
-            "Researcher",
-            "Find three constellations visible without a telescope.",
-            -78.,
-            -174.,
-        ),
-        (
-            "Editor",
-            "Turn the findings into a short guide for beginners.",
-            123.,
-            54.,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(kind, (title, body, x, y))| Node {
-        title: title.into(),
-        body: body.into(),
-        kind,
-        x,
-        y,
-    })
-    .collect()
-}
-#[derive(Serialize, Deserialize)]
-struct Doc {
-    nodes: Vec<Node>,
-    links: Vec<(usize, usize)>,
-    ink: Vec<Vec<[f32; 2]>>,
-    quiet: bool,
-}
-impl Default for Doc {
-    fn default() -> Self {
-        Self {
-            nodes: seed(),
-            links: vec![(0, 1), (1, 2)],
-            ink: vec![],
-            quiet: false,
+const SKETCH: usize = 4;
+const NOTE: usize = 5;
+impl Item {
+    fn name(&self) -> &str {
+        match self.kind {
+            SKETCH => "Sketch",
+            NOTE => "Note",
+            k => NAMES[k],
         }
     }
-}
-fn card(p: &Painter, n: &Node, r: Rect, z: f32, sel: bool, hover: bool) {
-    let accent = [GOLD, GREEN, PURPLE][n.kind % 3];
-    let f = |x, y| r.min + vec2(x, y) * z;
-    for i in 1..=6 {
-        p.rect_filled(
-            r.translate(vec2(0., 4.)).expand(i as f32),
-            18,
-            Color32::from_black_alpha(7),
-        );
-    }
-    boxy(
-        p,
-        r,
-        (17. * z) as u8,
-        if n.kind == 0 {
-            Color32::from_rgb(51, 45, 37)
-        } else {
-            PANEL
-        },
-        if sel || hover { accent } else { EDGE },
-    );
-    let p = &p.with_clip_rect(p.clip_rect().intersect(r.shrink(4.)));
-    emblem(p, f(28., 29.), n.kind, z);
-    label(
-        p,
-        f(52., 29.),
-        Align2::LEFT_CENTER,
-        &n.title,
-        17. * z,
-        WHITE,
-        true,
-    );
-    p.line_segment(
-        [f(17., 54.), f(237., 54.)],
-        (1., Color32::from_white_alpha(23)),
-    );
-    let galley = p.layout(
-        n.body.clone(),
-        FontId::proportional(15. * z),
-        WHITE,
-        213. * z,
-    );
-    p.with_clip_rect(
-        p.clip_rect()
-            .intersect(Rect::from_min_max(f(16., 62.), f(239., 133.))),
-    )
-    .galley(f(19., 66.), galley, WHITE);
-    label(
-        p,
-        f(19., 149.),
-        Align2::LEFT_CENTER,
-        if n.kind == 0 {
-            "NOTE"
-        } else {
-            "AGENT    /    OFFLINE"
-        },
-        11. * z,
-        accent,
-        true,
-    );
-}
-fn wire(p: &Painter, a: Rect, b: Rect, progress: f32, active: bool) {
-    let v = b.center() - a.center();
-    let h = v.x.abs() > v.y.abs() * 1.42;
-    let u = if h {
-        vec2(v.x.signum(), 0.)
-    } else {
-        vec2(0., v.y.signum())
-    };
-    let w = if h { a.width() / 2. } else { a.height() / 2. };
-    let s = a.center() + u * w;
-    let e = b.center() - u * w;
-    let d = u * (s.distance(e) * 0.47);
-    let bez = |t: f32| {
-        let k = 1. - t;
-        s + (e - s) * (t * t * (3. - 2. * t)) + d * (3. * k * t * (k - t))
-    };
-    p.add(Shape::line(
-        (0..=48).map(|i| bez(i as f32 / 48.)).collect(),
-        Stroke::new(
-            2_f32,
-            if active {
-                GREEN
-            } else {
-                Color32::from_rgb(123, 132, 156)
-            },
-        ),
-    ));
-    p.circle_filled(s, 4., GREEN);
-    for sign in [-1., 1.] {
-        p.line_segment([e, e - u * 9. + u.rot90() * 5. * sign], (2., GREEN));
-    }
-    if active {
-        let q = bez(progress);
-        p.circle_filled(q, 10., GREEN.gamma_multiply(0.2));
-        p.circle_filled(q, 4., GREEN);
-    }
-}
-struct Studio {
-    doc: Doc,
-    path: PathBuf,
-    step: usize,
-    started: f64,
-    tool: usize,
-    pan: Vec2,
-    z: f32,
-    selected: Option<usize>,
-    from: Option<usize>,
-    run: Option<f64>,
-    shot: String,
-    frames: u32,
-    error: bool,
-    dirty: bool,
-}
-impl Studio {
-    fn save_doc(&mut self) {
-        if !self.shot.is_empty() || !self.dirty {
-            return;
-        }
-        let temp = self.path.with_extension("tmp");
-        self.error = fs::write(&temp, serde_json::to_vec_pretty(&self.doc).unwrap())
-            .and_then(|_| fs::rename(temp, &self.path))
-            .is_err();
-        self.dirty = self.error;
-    }
-    fn intro(&mut self, ui: &mut Ui, r: Rect, time: f64) {
-        let center = r.center();
-        let p = ui.painter().clone();
-        let t = if self.doc.quiet || !self.shot.is_empty() {
-            1.
-        } else {
-            ((time - self.started) / 0.62).clamp(0., 1.) as f32
+    fn new(id: u64, k: usize, x: f32, y: f32, folder: String) -> Self {
+        let (w, h) = match k {
+            NOTE => (238., 190.),
+            SKETCH => (465., 338.),
+            _ => (600., 412.),
         };
-        let ease = 1. - (1. - t).powi(3);
-        if t < 1. {
-            ui.ctx().request_repaint();
+        Self {
+            id,
+            x,
+            y,
+            w,
+            h,
+            kind: k,
+            folder,
+            ..Default::default()
         }
-        let color = [PURPLE, GREEN, GOLD][self.step];
-        let mut sky = Mesh::default();
-        let origin = center - vec2(0., 155.);
-        sky.colored_vertex(
-            origin,
-            match self.step {
-                0 => Color32::from_rgb(62, 56, 100),
-                1 => Color32::from_rgb(25, 69, 68),
-                _ => Color32::from_rgb(80, 56, 48),
-            },
-        );
-        for i in 0..=80u32 {
-            let dir = Vec2::angled(i as f32 * std::f32::consts::TAU / 80.);
-            sky.colored_vertex(origin + vec2(dir.x * 745., dir.y * 405.), BG);
-            if i > 0 {
-                sky.add_triangle(0, i, i + 1);
+    }
+    fn image(&self) -> Result<Vec<u8>, String> {
+        if self.lines.iter().all(|s| s.is_empty()) {
+            return Err("Draw on the sketch before linking it.".into());
+        }
+        let mut pix = tiny_skia::Pixmap::new((self.w * 2.) as u32, ((self.h - 38.) * 2.) as u32)
+            .ok_or("Invalid sketch size")?;
+        pix.fill(tiny_skia::Color::from_rgba8(255, 251, 236, 255));
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(51, 51, 39, 255);
+        let pen = tiny_skia::Stroke {
+            width: 4.5,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        for line in &self.lines {
+            if line.is_empty() {
+                continue;
+            }
+            let mut path = tiny_skia::PathBuilder::new();
+            path.move_to(line[0][0] * 2., line[0][1] * 2.);
+            path.line_to(line[0][0] * 2. + 0.1, line[0][1] * 2.);
+            for pt in line.iter().skip(1) {
+                path.line_to(pt[0] * 2., pt[1] * 2.);
+            }
+            if let Some(path) = path.finish() {
+                pix.stroke_path(&path, &paint, &pen, tiny_skia::Transform::identity(), None);
             }
         }
-        p.add(Shape::mesh(sky));
-        for i in 0..135 {
-            let q = pos2(
-                (i * 271 % 997) as f32 / 997. * r.width(),
-                (i * i * 17 % 541) as f32 / 541. * center.y,
-            );
-            p.circle_filled(
-                q,
-                if i % 9 == 0 { 1.5 } else { 0.75 },
-                Color32::from_white_alpha(65),
-            );
+        pix.encode_png().map_err(|e| e.to_string())
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Book {
+    items: Vec<Item>,
+    links: Vec<(u64, u64)>,
+    next: u64,
+    folder: String,
+}
+impl Default for Book {
+    fn default() -> Self {
+        let folder = format!("{ROOT}/data/Projects/Sketchbook");
+        Self {
+            items: vec![
+                Item::new(1, SKETCH, -390., -152., folder.clone()),
+                Item {
+                    body: "Draw on the sheet, then open an agent. Use Link to connect the two."
+                        .into(),
+                    ..Item::new(2, NOTE, 114., -114., folder.clone())
+                },
+            ],
+            links: vec![],
+            next: 3,
+            folder,
         }
-        label(
-            &p,
-            pos2(center.x, 50.),
-            Align2::CENTER_CENTER,
-            "F O L I O    /    S T U D I O",
-            13.,
-            color,
-            true,
-        );
-        let at = center + vec2(0., -100. + (1. - ease) * 26.);
-        let nodes = seed();
-        let count = self.step + 1;
-        let cards: Vec<_> = (0..count)
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Dialog {
+    Add,
+    Close(u64),
+    Send(u64, u64),
+    Quit,
+}
+struct App {
+    data: Book,
+    terms: HashMap<u64, Terminal>,
+    drafts: HashMap<u64, String>,
+    focus: Option<u64>,
+    chosen: usize,
+    tool: usize,
+    source: Option<u64>,
+    dialog: Option<Dialog>,
+    pan: Vec2,
+    z: f32,
+    dirty: bool,
+    notice: String,
+    task: String,
+    texture: TextureHandle,
+    path: PathBuf,
+    allow_exit: bool,
+    shot: String,
+    frames: u32,
+    pending: Option<(u64, f64)>,
+    _lock: Option<fs::File>,
+}
+fn grain(ctx: &Context) -> TextureHandle {
+    let mut pix = Vec::new();
+    let mut seed = 35u32;
+    for y in 0..384 {
+        for x in 0..384 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = (seed >> 29) as i16 - 4
+                + if y % 29 == 4 && (x / 5) % 7 == 0 {
+                    -6
+                } else {
+                    0
+                };
+            pix.push(Color32::from_rgb(
+                (245 + n) as u8,
+                (235 + n) as u8,
+                (204 + n) as u8,
+            ));
+        }
+    }
+    ctx.load_texture(
+        "cotton",
+        ColorImage {
+            size: [384, 384],
+            pixels: pix,
+        },
+        TextureOptions {
+            wrap_mode: TextureWrapMode::Repeat,
+            ..TextureOptions::LINEAR
+        },
+    )
+}
+fn sketch(p: &Painter, item: &Item, r: Rect, z: f32) {
+    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
+    for line in &item.lines {
+        if let Some(pt) = line.first() {
+            p.circle_filled(r.min + Vec2::from(*pt) * z, 1.15 * z, INK);
+        }
+        p.add(Shape::line(
+            line.iter().map(|a| r.min + Vec2::from(*a) * z).collect(),
+            (2.25 * z, INK),
+        ));
+    }
+}
+fn connect(p: &Painter, a: Rect, b: Rect) {
+    let delta = b.center() - a.center();
+    let horizontal = delta.x.abs() > delta.y.abs();
+    let u = if horizontal {
+        vec2(delta.x.signum(), 0.)
+    } else {
+        vec2(0., delta.y.signum())
+    };
+    let s = a.center() + u * a.size() * 0.5;
+    let e = b.center() - u * b.size() * 0.5;
+    let d = u * (e.distance(s) * 0.42);
+    p.add(Shape::line(
+        (0..=40)
             .map(|i| {
-                let x = i as f32 - (count as f32 - 1.) / 2.;
-                Rect::from_center_size(
-                    at + vec2(x * (236. + 42. * ease), x * x * 28. - 12.),
-                    vec2(254., 170.) * 0.88,
+                let t = i as f32 / 40.;
+                s + (e - s) * t * t * (3. - 2. * t) + d * 3. * t * (1. - t) * (1. - 2. * t)
+            })
+            .collect(),
+        (2., GREEN),
+    ));
+    p.circle_filled(s, 4., GREEN);
+    for n in [-1., 1.] {
+        p.line_segment([e, e - u * 10. + u.rot90() * n * 6.], (2., GREEN));
+    }
+}
+impl App {
+    fn save_board(&mut self) {
+        if !self.dirty || !self.shot.is_empty() {
+            return;
+        }
+        let tmp = self.path.with_extension("tmp");
+        match fs::write(&tmp, serde_json::to_vec(&self.data).unwrap())
+            .and_then(|_| fs::rename(tmp, &self.path))
+        {
+            Ok(()) => self.dirty = false,
+            Err(e) => self.notice = format!("Save failed: {e}"),
+        }
+    }
+    fn find(&self, id: u64) -> &Item {
+        self.data.items.iter().find(|v| v.id == id).unwrap()
+    }
+    fn reset(&mut self) {
+        self.source = None;
+        self.focus = None;
+        self.notice.clear();
+        self.tool = 0;
+    }
+    fn add(&mut self, k: usize, ctx: &Context) -> Result<(), String> {
+        let id = self.data.next;
+        let mut item = Item::new(id, k, 0., 0., self.data.folder.clone());
+        if k < SKETCH {
+            let term = Terminal::spawn(k, Path::new(&item.folder), ctx.clone(), false)?;
+            self.terms.insert(id, term);
+        }
+        self.reset();
+        self.data.next += 1;
+        item.x = self
+            .data
+            .items
+            .iter()
+            .map(|v| v.x + v.w + 55.)
+            .reduce(f32::max)
+            .unwrap_or(-item.w / 2.);
+        item.y = -item.h / 2.;
+        if k < SKETCH {
+            self.focus = Some(id);
+            if let Some(sheet) = self.data.items.iter().rev().find(|v| v.kind == SKETCH) {
+                item.x = sheet.x + sheet.w + 72.;
+                for o in &mut self.data.items {
+                    if o.x >= item.x - 40. {
+                        if o.kind == NOTE {
+                            o.x = item.x - 308.;
+                            o.y = 210.;
+                        } else {
+                            o.y += item.h + 45.;
+                        }
+                    }
+                }
+            }
+        }
+        self.data.items.push(item);
+        self.fit(ctx.screen_rect());
+        self.dirty = true;
+        self.dialog = None;
+        if k == SKETCH {
+            self.tool = 1
+        }
+        Ok(())
+    }
+    fn fit(&mut self, r: Rect) {
+        let mut b = Rect::NOTHING;
+        for i in &self.data.items {
+            b = b.union(rr(i.x, i.y, i.w, i.h));
+        }
+        if b.is_positive() {
+            self.z = ((r.width() - 90.) / b.width())
+                .min((r.height() - 175.) / b.height())
+                .clamp(0.28, 1.1);
+            self.pan = -b.center().to_vec2() * self.z;
+        } else {
+            self.pan = Vec2::ZERO;
+            self.z = 1.;
+        }
+    }
+    fn choose_link(&mut self, id: u64) {
+        if let Some(first) = self.source.take() {
+            let (a, b) = if self.find(first).kind == SKETCH {
+                (first, id)
+            } else {
+                (id, first)
+            };
+            if self.find(a).kind != SKETCH || self.find(b).kind >= 3 {
+                self.notice = "Choose one sketch and one AI terminal.".into();
+                return;
+            }
+            if !self.terms.contains_key(&b) || self.terms[&b].ended {
+                self.notice = "Start the agent first.".into();
+                return;
+            }
+            if self.find(a).lines.is_empty() {
+                self.notice = "The sketch is empty.".into();
+                return;
+            }
+            self.dialog = Some(Dialog::Send(a, b));
+            self.notice.clear();
+        } else {
+            self.source = Some(id);
+            self.notice = "Select the other end of the link".into();
+        }
+    }
+    fn send_image(&mut self, a: u64, b: u64, time: f64) -> Result<(), String> {
+        let item = self.find(b);
+        if item.kind >= 3 || self.terms.get(&b).is_none_or(|t| t.ended) {
+            return Err("Open an AI terminal first".into());
+        }
+        let png = self.find(a).image()?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let file = format!("folio-sketch-{stamp}.png");
+        let path = Path::new(&item.folder).join(&file);
+        let mut out = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut out, &png).map_err(|e| e.to_string())?;
+        drop(out);
+        let instruction = match item.kind {
+            0 => "Use the Read tool to view",
+            1 => "Use view_image to inspect",
+            _ => "Inspect",
+        };
+        let prefix = if item.kind == 2 { "@" } else { "" };
+        let task: String = self.task.chars().filter(|c| !c.is_control()).collect();
+        self.terms[&b].paste(&format!("{instruction} {prefix}{file} in the working directory. If you cannot view the PNG, stop and tell me. {task}"))?;
+        self.pending = Some((b, time + 0.38));
+        if !self.data.links.contains(&(a, b)) {
+            self.data.links.push((a, b))
+        }
+        self.dirty = true;
+        self.reset();
+        self.focus = Some(b);
+        self.dialog = None;
+        self.notice = format!("Saved {file}");
+        Ok(())
+    }
+    fn board(&mut self, ui: &mut Ui, r: Rect, ctx: &Context) {
+        let p = ui.painter().clone();
+        let center = r.center() - vec2(0., 14.);
+        let work = rr(0., 58., r.width(), r.height() - 58.);
+        let bg = ui.interact(work, Id::new("paper"), Sense::click_and_drag());
+        let pointer = ctx.pointer_hover_pos().unwrap_or_default();
+        let dock = Rect::from_center_size(pos2(r.center().x, r.bottom() - 53.), vec2(392., 56.));
+        let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+        let old_origin = center + self.pan;
+        let hit = self
+            .data
+            .items
+            .iter()
+            .rev()
+            .find(|o| {
+                Rect::from_min_size(
+                    old_origin + vec2(o.x, o.y) * self.z,
+                    vec2(o.w, o.h) * self.z,
+                )
+                .contains(pointer)
+            })
+            .map(|o| o.id);
+        let inside = hit.is_some_and(|id| self.terms.contains_key(&id));
+        if self.dialog.is_none()
+            && work.contains(pointer)
+            && (!inside || ctx.input(|i| i.modifiers.ctrl))
+        {
+            let z =
+                (self.z * (scroll * 0.002).exp() * ctx.input(|i| i.zoom_delta())).clamp(0.28, 2.0);
+            self.pan += (pointer - old_origin) * (1. - z / self.z);
+            self.z = z;
+        }
+        if bg.dragged() {
+            self.pan += bg.drag_delta()
+        }
+        if bg.clicked() {
+            self.focus = None;
+            self.source = None;
+        }
+        let origin = center + self.pan;
+        let z = self.z;
+        p.image(
+            self.texture.id(),
+            r,
+            Rect::from_min_size(Pos2::ZERO, r.size() / 384.),
+            Color32::WHITE,
+        );
+        let gap = 23. * z.max(0.65);
+        for i in 0..=(r.width() / gap) as i32 {
+            for j in 0..=(r.height() / gap) as i32 {
+                p.circle_filled(
+                    pos2(
+                        origin.x.rem_euclid(gap) + i as f32 * gap,
+                        origin.y.rem_euclid(gap) + j as f32 * gap,
+                    ),
+                    0.8,
+                    Color32::from_black_alpha(39),
+                );
+            }
+        }
+        let rects: HashMap<_, _> = self
+            .data
+            .items
+            .iter()
+            .map(|o| {
+                (
+                    o.id,
+                    Rect::from_min_size(origin + vec2(o.x, o.y) * z, vec2(o.w, o.h) * z),
                 )
             })
             .collect();
-        for i in 1..count {
-            wire(&p, cards[i - 1], cards[i], t, true);
+        for &(a, b) in &self.data.links {
+            connect(&p, rects[&a], rects[&b]);
         }
-        for i in 0..count {
-            card(&p, &nodes[i], cards[i], 0.88, false, false);
+        if let Some(id) = self.source {
+            p.line_segment([rects[&id].center(), pointer], (1.7, GREEN));
         }
-        let y = center.y + 50.;
-        for i in 0..3 {
-            p.rect_filled(
-                rect(center.x - 32. + 23. * i as f32, y, 17., 4.),
-                2,
-                if self.step == i { color } else { EDGE },
+        let mut link = None;
+        let mut resume = None;
+        let mut raise = None;
+        let mut undo = None;
+        let mut message = None;
+        let cp = p.with_clip_rect(work);
+        for o in &mut self.data.items {
+            let id = o.id;
+            let area = rects[&id];
+            if !work.intersects(area) {
+                continue;
+            }
+            let head = Rect::from_min_size(area.min, vec2(area.width(), 38. * z));
+            let body = Rect::from_min_max(head.left_bottom(), area.max);
+            let term = o.kind < SKETCH;
+            let note = o.kind == NOTE;
+            let focus = self.focus == Some(id);
+            let color = if note {
+                Color32::from_rgb(255, 226, 139)
+            } else {
+                CARD
+            };
+            surface(
+                &cp,
+                area,
+                (14. * z) as u8,
+                color,
+                if focus || self.source == Some(id) {
+                    GREEN
+                } else {
+                    LINE
+                },
             );
-        }
-        label(
-            &p,
-            pos2(center.x, y + 49.),
-            Align2::CENTER_CENTER,
-            [
-                "Start with a thought.",
-                "Give it a teammate.",
-                "Trace the handoff.",
-            ][self.step],
-            32.,
-            WHITE,
-            true,
-        );
-        label(
-            &p,
-            pos2(center.x, y + 92.),
-            Align2::CENTER_CENTER,
-            [
-                "Pin a note anywhere, or draw directly on the canvas.",
-                "Select an agent to edit its role and instructions beside the board.",
-                "Connect cards to plan a route. Preview shows the path offline.",
-            ][self.step],
-            16.,
-            SUB,
-            false,
-        );
-        let next = button(
-            ui,
-            rect(center.x - 91., y + 135., 182., 45.),
-            if self.step == 2 {
-                "Open workspace"
-            } else {
-                "Continue  →"
-            },
-            true,
-        ) || ui.input(|i| i.key_pressed(Key::Enter));
-        if next {
-            self.step += 1;
-            self.started = time;
-        }
-        if button(
-            ui,
-            rect(r.right() - 130., 24., 104., 34.),
-            "Skip tour",
-            false,
-        ) {
-            self.step = 3;
-        }
-        if button(
-            ui,
-            rect(24., 24., 154., 34.),
-            if self.doc.quiet {
-                "Motion reduced"
-            } else {
-                "Reduce motion"
-            },
-            false,
-        ) {
-            self.doc.quiet = !self.doc.quiet;
-        }
-        if self.step == 3 {
-            self.dirty = true;
-        }
-    }
-    fn board(&mut self, ui: &mut Ui, r: Rect, time: f64) {
-        let p = ui.painter().clone();
-        let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.selected = None;
-            self.from = None;
-            self.tool = 0;
-        }
-        let amount = ctx.animate_bool_with_time(
-            Id::new("inspector"),
-            self.selected.is_some(),
-            if self.doc.quiet { 0.001 } else { 0.23 },
-        );
-        let width = amount * 310.;
-        let space = rect(0., 62., r.width() - width, r.height() - 62.);
-        let center = space.center() - vec2(0., 26.);
-        let response = ui.interact(space, Id::new("canvas"), Sense::click_and_drag());
-        let pt = ui.input(|i| i.pointer.hover_pos()).unwrap_or_default();
-        if space.contains(pt) && !ctx.wants_keyboard_input() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            let z = (self.z * (scroll * 0.002).exp()).clamp(0.38, 1.8);
-            self.pan += (pt - center - self.pan) * (1. - z / self.z);
-            self.z = z;
-        }
-        let z = self.z * (space.width() / 850.).min(1.);
-        let origin = center + self.pan;
-        let cp = p.with_clip_rect(space);
-        let spacing = 26. * z;
-        for i in 0..=(space.width() / spacing) as usize {
-            for j in 0..=(r.height() / spacing) as usize {
-                cp.circle_filled(
-                    pos2(
-                        origin.x.rem_euclid(spacing) + i as f32 * spacing,
-                        origin.y.rem_euclid(spacing) + j as f32 * spacing,
-                    ),
-                    1.,
-                    Color32::from_gray(52),
+            if term {
+                cp.rect_filled(
+                    body.shrink(1.),
+                    CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: 11,
+                        se: 11,
+                    },
+                    terminal::DARK,
                 );
             }
-        }
-        if response.dragged() {
-            if self.tool == 1 {
-                if response.drag_started() || self.doc.ink.is_empty() {
-                    self.doc.ink.push(vec![]);
-                }
-                self.doc
-                    .ink
-                    .last_mut()
-                    .unwrap()
-                    .push(((pt - origin) / z).into());
-                self.dirty = true;
-            } else {
-                self.pan += response.drag_delta();
-            }
-        }
-        if response.clicked() {
-            self.selected = None;
-            self.from = None;
-        }
-        for line in &self.doc.ink {
-            cp.add(Shape::line(
-                line.iter().map(|a| origin + Vec2::from(*a) * z).collect(),
-                (2.5 * z, GOLD),
-            ));
-        }
-        let rects: Vec<_> = self
-            .doc
-            .nodes
-            .iter()
-            .map(|n| Rect::from_min_size(origin + vec2(n.x, n.y) * z, vec2(254., 170.) * z))
-            .collect();
-        let phase = self.run.map(|t| ((time - t) / 0.88) as f32).unwrap_or(-1.);
-        if phase >= self.doc.links.len() as f32 {
-            self.run = None;
-        }
-        if self.run.is_some() {
-            ctx.request_repaint();
-        }
-        for (i, &(a, b)) in self.doc.links.iter().enumerate() {
-            wire(
-                &cp,
-                rects[a],
-                rects[b],
-                if self.doc.quiet { 0.5 } else { phase.fract() },
-                phase.floor() == i as f32,
-            );
-        }
-        if let Some(a) = self.from {
-            cp.line_segment([rects[a].center(), pt], (1.5, GREEN));
-        }
-        for (i, n) in self.doc.nodes.iter_mut().enumerate() {
-            let rr = rects[i];
-            let h = ui
+            let active = hit == Some(id) && !dock.contains(pointer) && work.contains(pointer);
+            let top = ui
                 .interact(
-                    rr.intersect(space),
-                    Id::new(("card", i)),
+                    Rect::from_min_max(head.min, head.max - vec2(74. * z, 0.)),
+                    Id::new(("drag", id)),
                     Sense::click_and_drag(),
                 )
-                .on_hover_cursor(if self.tool == 2 {
-                    CursorIcon::Crosshair
-                } else {
-                    CursorIcon::Grab
-                });
-            if h.dragged() {
-                let d = h.drag_delta() / z;
-                n.x += d.x;
-                n.y += d.y;
+                .on_hover_cursor(CursorIcon::Grab);
+            if top.dragged() && self.tool != 2 {
+                o.x += top.drag_delta().x / z;
+                o.y += top.drag_delta().y / z;
                 self.dirty = true;
                 ctx.set_cursor_icon(CursorIcon::Grabbing);
+                raise = Some(id)
             }
-            if h.clicked() {
-                if self.tool == 2 {
-                    if let Some(a) = self.from.take() {
-                        if a != i {
-                            let link = (a, i);
-                            if self.doc.links.contains(&link) {
-                                self.doc.links.retain(|q| *q != link);
-                            } else {
-                                self.doc.links.push(link);
-                            }
-                            self.dirty = true;
-                        }
-                    } else {
-                        self.from = Some(i);
-                    }
-                } else {
-                    self.selected = Some(i);
-                }
+            if top.clicked() && self.tool != 2 {
+                self.focus = Some(id);
+                raise = Some(id)
             }
-            let lift = if self.doc.quiet {
-                0.
-            } else {
-                ctx.animate_bool_with_time(h.id.with(1), h.dragged(), 0.12) * 4.
-            };
-            card(
+            icon(
                 &cp,
-                n,
-                rr.translate(vec2(0., -lift)),
-                z,
-                self.selected == Some(i) || self.from == Some(i),
-                h.hovered(),
+                head.left_center() + vec2(21. * z, 0.),
+                if term {
+                    "square-terminal"
+                } else if note {
+                    "sticky-note"
+                } else {
+                    "notebook-pen"
+                },
+                17. * z,
+                INK,
             );
-        }
-        p.rect_filled(rect(0., 0., r.width(), 62.), 0, PANEL);
-        emblem(&p, pos2(33., 31.), 1, 1.);
-        label(
-            &p,
-            pos2(56., 30.),
-            Align2::LEFT_CENTER,
-            "Folio",
-            22.,
-            WHITE,
-            true,
-        );
-        label(
-            &p,
-            pos2(128., 31.),
-            Align2::LEFT_CENTER,
-            "/     Studio     /     Night sky",
-            15.,
-            SUB,
-            false,
-        );
-        if button(ui, rect(r.width() - 267., 12., 86., 38.), "Tour", false) {
-            self.step = 0;
-            self.started = time;
-            self.run = None;
-        }
-        if button(
-            ui,
-            rect(r.width() - 169., 12., 148., 38.),
-            if self.run.is_some() {
-                "Stop"
-            } else {
-                "Preview links"
-            },
-            true,
-        ) {
-            self.run = if self.run.is_some() { None } else { Some(time) };
-        }
-        let dock =
-            Rect::from_center_size(pos2(space.center().x, r.bottom() - 54.), vec2(534., 56.));
-        boxy(&p, dock, 16, BG, EDGE);
-        let mut x = dock.left() + 8.;
-        for (i, (name, w)) in [
-            ("Move", 68.),
-            ("Pen", 58.),
-            ("Link", 60.),
-            ("+ Note", 79.),
-            ("+ Agent", 89.),
-            ("Undo ink", 89.),
-            ("Fit", 45.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if button(ui, rect(x, dock.top() + 8., w, 40.), name, i == self.tool) {
-                self.from = None;
-                match i {
-                    0..=2 => self.tool = i,
-                    3 | 4 => {
-                        let k = if i == 3 { 0 } else { 1 };
-                        let v = (space.center() - origin) / z - vec2(127., 85.);
-                        self.selected = Some(self.doc.nodes.len());
-                        self.doc.nodes.push(Node {
-                            title: if k == 0 { "Note" } else { "New agent" }.into(),
-                            body: String::new(),
-                            kind: k,
-                            x: v.x,
-                            y: v.y,
-                        });
-                        self.dirty = true;
-                        self.tool = 0;
-                    }
-                    5 => {
-                        self.doc.ink.pop();
-                        self.dirty = true;
-                    }
-                    _ => {
-                        if self.doc.nodes.is_empty() && self.doc.ink.is_empty() {
-                            self.pan = Vec2::ZERO;
-                            self.z = 1.;
-                            continue;
-                        }
-                        let mut bounds = Rect::NOTHING;
-                        for n in &self.doc.nodes {
-                            bounds.extend_with(n_pos(n));
-                            bounds.extend_with(n_pos(n) + vec2(254., 170.));
-                        }
-                        for line in &self.doc.ink {
-                            for v in line {
-                                bounds.extend_with(Pos2::from(*v));
-                            }
-                        }
-                        self.z = (((space.width() - 90.) / bounds.width())
-                            .min((space.height() - 170.) / bounds.height())
-                            .clamp(0.38, 1.25))
-                            / (space.width() / 850.).min(1.);
-                        self.pan =
-                            -bounds.center().to_vec2() * self.z * (space.width() / 850.).min(1.);
-                    }
+            text(
+                &cp,
+                head.left_center() + vec2(39. * z, 0.),
+                o.name(),
+                15. * z,
+                INK,
+                true,
+            );
+            if term {
+                let live = self.terms.get(&id).is_some_and(|t| !t.ended);
+                let title = if live {
+                    Path::new(&o.folder)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                } else {
+                    "Stopped".into()
+                };
+                text(
+                    &cp,
+                    head.left_center() + vec2(137. * z, 0.),
+                    &title.chars().take(22).collect::<String>(),
+                    12. * z,
+                    SOFT,
+                    false,
+                );
+            }
+            if o.kind == SKETCH {
+                cp.line_segment([head.left_bottom(), head.right_bottom()], (1., LINE));
+                sketch(&cp, o, body, z);
+                if o.lines.is_empty() {
+                    let at = body.center();
+                    icon(&cp, at - vec2(0., 25. * z), "pencil", 22. * z, SOFT);
+                    cp.text(
+                        at + vec2(0., 10. * z),
+                        Align2::CENTER_CENTER,
+                        "Draw your prototype here",
+                        FontId::proportional(15. * z),
+                        SOFT,
+                    );
                 }
             }
-            x += w + 5.;
-        }
-        label(
-            &p,
-            pos2(space.center().x, dock.top() - 17.),
-            Align2::CENTER_CENTER,
-            if self.error {
-                "Save failed"
-            } else if self.tool == 2 {
-                "Choose two cards in order. Repeat to unlink."
-            } else if self.tool == 1 {
-                "Drag on empty space to draw"
-            } else {
-                "Offline study    /    No requests sent"
-            },
-            13.,
-            SUB,
-            false,
-        );
-        if width > 0.1 {
-            let x = r.width() - width;
-            boxy(&p, rect(x, 62., 310., r.height() - 62.), 0, PANEL, EDGE);
-            if let Some(i) = self.selected {
-                let n = &mut self.doc.nodes[i];
-                label(
-                    &p,
-                    pos2(x + 22., 101.),
-                    Align2::LEFT_CENTER,
-                    if n.kind == 0 { "Note" } else { "Agent details" },
-                    20.,
-                    WHITE,
-                    true,
-                );
-                if button(ui, rect(x + 223., 83., 68., 35.), "Done", false) {
-                    self.selected = None;
+            if self.tool == 2 {
+                let choice = ui
+                    .interact(area.intersect(work), Id::new(("link", id)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if choice.hovered() {
+                    cp.rect_stroke(area, 12, (2., GREEN), StrokeKind::Inside);
                 }
-                label(
-                    &p,
-                    pos2(x + 22., 158.),
-                    Align2::LEFT_CENTER,
-                    "Name",
-                    14.,
-                    SUB,
-                    true,
+                if choice.clicked() {
+                    link = Some(id)
+                }
+                if let Some(t) = self.terms.get_mut(&id) {
+                    t.paint(&cp, body.shrink(10. * z), z, false, 0.)
+                }
+                if note {
+                    let g = cp.layout(
+                        o.body.clone(),
+                        FontId::proportional(15. * z),
+                        INK,
+                        body.width() - 24. * z,
+                    );
+                    cp.galley(body.min + vec2(12., 12.) * z, g, INK);
+                }
+                continue;
+            }
+            if note {
+                let edit = ui.put(
+                    body.shrink(12. * z),
+                    TextEdit::multiline(&mut o.body)
+                        .font(FontId::proportional(15. * z))
+                        .frame(false)
+                        .text_color(INK)
+                        .hint_text("Write a note…"),
                 );
-                self.dirty |= ui
-                    .put(
-                        rect(x + 22., 180., 262., 42.),
-                        TextEdit::singleline(&mut n.title)
-                            .font(FontId::proportional(17.))
-                            .margin(10.),
-                    )
-                    .changed();
-                label(
-                    &p,
-                    pos2(x + 22., 253.),
-                    Align2::LEFT_CENTER,
-                    if n.kind == 0 { "Text" } else { "Instructions" },
-                    14.,
-                    SUB,
-                    true,
-                );
-                self.dirty |= ui
-                    .put(
-                        rect(x + 22., 275., 262., 145.),
-                        TextEdit::multiline(&mut n.body)
-                            .font(FontId::proportional(16.))
-                            .margin(10.),
-                    )
-                    .changed();
-                if button(
-                    ui,
-                    rect(x + 22., r.height() - 70., 138., 39.),
-                    "Remove card",
-                    false,
-                ) {
-                    self.doc.nodes.remove(i);
-                    self.doc.links.retain(|&(a, b)| a != i && b != i);
-                    for (a, b) in &mut self.doc.links {
-                        if *a > i {
-                            *a -= 1;
-                        }
-                        if *b > i {
-                            *b -= 1;
-                        }
-                    }
-                    self.selected = None;
-                    self.from = None;
+                if edit.changed() {
                     self.dirty = true;
                 }
+                if edit.has_focus() {
+                    self.focus = None;
+                }
+            } else if term {
+                let ai = o.kind < 3 && self.terms.get(&id).is_some_and(|t| !t.ended);
+                let screen = if ai {
+                    Rect::from_min_max(body.min, body.max - vec2(0., 46. * z))
+                } else {
+                    body
+                };
+                let content = ui
+                    .interact(
+                        screen.intersect(work),
+                        Id::new(("term", id)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::Text);
+                if content.clicked() {
+                    self.focus = Some(id);
+                    raise = Some(id);
+                }
+                if let Some(t) = self.terms.get_mut(&id) {
+                    t.paint(
+                        &cp,
+                        screen.shrink(11. * z),
+                        z,
+                        focus,
+                        if active && !ctx.input(|i| i.modifiers.ctrl) {
+                            scroll
+                        } else {
+                            0.
+                        },
+                    );
+                }
+                if ai {
+                    let draft = self.drafts.entry(id).or_default();
+                    let bar = Rect::from_min_max(
+                        screen.left_bottom() + vec2(8. * z, 0.),
+                        body.max - vec2(23. * z, 8. * z),
+                    );
+                    cp.rect_filled(bar, 11, CARD);
+                    let response = ui.put(
+                        Rect::from_min_max(bar.min + vec2(10., 2.), bar.max - vec2(44., 2.)),
+                        TextEdit::singleline(draft)
+                            .id_salt(("chat", id))
+                            .font(FontId::proportional(14. * z.max(0.83)))
+                            .frame(false)
+                            .text_color(INK)
+                            .hint_text(format!("Message {}…", NAMES[o.kind])),
+                    );
+                    if response.has_focus() {
+                        self.focus = None;
+                    }
+                    let enter = response.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+                    if (btn(
+                        ui,
+                        Rect::from_center_size(
+                            bar.right_center() - vec2(19., 0.),
+                            vec2(30., 30. * z.min(1.)),
+                        ),
+                        "arrow-up",
+                        "",
+                        "Send to current CLI prompt",
+                        true,
+                    ) || enter)
+                        && !draft.trim().is_empty()
+                        && self.pending.is_none()
+                    {
+                        message = Some((id, draft.clone()));
+                    }
+                }
+                if self.terms.get(&id).is_none_or(|t| t.ended) {
+                    if btn(
+                        ui,
+                        Rect::from_center_size(body.center(), vec2(130., 36.)),
+                        "play",
+                        "Start session",
+                        "New process",
+                        true,
+                    ) {
+                        resume = Some(id)
+                    }
+                }
+            } else {
+                let draw = ui
+                    .interact(
+                        body.intersect(work),
+                        Id::new(("draw", id)),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(CursorIcon::Crosshair);
+                if draw.drag_started() || draw.clicked() {
+                    self.focus = Some(id);
+                    o.lines.push(vec![]);
+                    self.dirty = true;
+                    if let Some(pt) = ctx.input(|i| i.pointer.press_origin()) {
+                        o.lines
+                            .last_mut()
+                            .unwrap()
+                            .push(((body.clamp(pt) - body.min) / z).into());
+                    }
+                }
+                if (draw.dragged() || draw.clicked() || draw.drag_stopped()) && !o.lines.is_empty()
+                {
+                    let pt = (body.clamp(pointer) - body.min) / z;
+                    let line = o.lines.last_mut().unwrap();
+                    if line
+                        .last()
+                        .is_none_or(|v| (Vec2::from(*v) - pt).length() > 0.6)
+                    {
+                        line.push(pt.into());
+                    }
+                    self.dirty = true;
+                    ctx.request_repaint();
+                }
+                if btn(
+                    ui,
+                    rr(
+                        head.right() - 66. * z,
+                        head.top() + 4. * z,
+                        28. * z,
+                        29. * z,
+                    ),
+                    "undo-2",
+                    "",
+                    "Undo stroke",
+                    false,
+                ) {
+                    undo = Some(id)
+                }
+            }
+            if btn(
+                ui,
+                rr(
+                    head.right() - 34. * z,
+                    head.top() + 4. * z,
+                    28. * z,
+                    29. * z,
+                ),
+                "x",
+                "",
+                "Close",
+                false,
+            ) {
+                self.notice.clear();
+                self.dialog = Some(Dialog::Close(id));
+            }
+            let corner = Rect::from_min_size(area.max - vec2(25., 25.), vec2(25., 25.));
+            icon(
+                &cp,
+                corner.center(),
+                "move-diagonal-2",
+                13.,
+                if term { LINE } else { SOFT },
+            );
+            let resize = ui
+                .interact(corner, Id::new(("resize", id)), Sense::drag())
+                .on_hover_cursor(CursorIcon::ResizeNwSe);
+            if resize.dragged() && !resize.drag_started() {
+                let d = resize.drag_delta() / z;
+                let (mut mw, mut mh): (f32, f32) = if term { (380., 204.) } else { (214., 150.) };
+                for pt in o.lines.iter().flatten() {
+                    mw = mw.max(pt[0] + 4.);
+                    mh = mh.max(pt[1] + 42.);
+                }
+                o.w = (o.w + d.x).clamp(mw, 2400.);
+                o.h = (o.h + d.y).clamp(mh, 1800.);
+                self.dirty = true;
             }
         }
+        if let Some((id, s)) = message {
+            match self.terms[&id].paste(&s) {
+                Ok(()) => {
+                    self.pending = Some((id, ctx.input(|i| i.time) + 0.32));
+                    self.focus = Some(id);
+                    self.drafts.remove(&id);
+                    ctx.request_repaint();
+                }
+                Err(e) => self.notice = e,
+            }
+        }
+        if let Some(id) = raise {
+            let i = self.data.items.iter().position(|t| t.id == id).unwrap();
+            let v = self.data.items.remove(i);
+            self.data.items.push(v);
+        }
+        if let Some(id) = undo {
+            self.data
+                .items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .unwrap()
+                .lines
+                .pop();
+            self.dirty = true;
+        }
+        if let Some(id) = link {
+            self.choose_link(id)
+        }
+        if let Some(id) = resume {
+            let o = self.find(id);
+            match Terminal::spawn(o.kind, Path::new(&o.folder), ctx.clone(), false) {
+                Ok(t) => {
+                    self.terms.insert(id, t);
+                    self.focus = Some(id)
+                }
+                Err(e) => self.notice = e,
+            }
+        }
+        p.rect_filled(rr(0., 0., r.width(), 58.), 0, CARD);
+        p.line_segment([pos2(0., 58.), pos2(r.width(), 58.)], (1., LINE));
+        icon(&p, pos2(32., 29.), "layers", 22., GREEN);
+        text(&p, pos2(53., 28.), "Folio", 22., INK, true);
+        icon(&p, pos2(125., 30.), "chevron-right", 15., SOFT);
+        text(&p, pos2(149., 30.), "Sketchbook", 15., SOFT, false);
+        if btn(
+            ui,
+            rr(r.width() - 157., 11., 139., 36.),
+            "plus",
+            "New terminal",
+            "Open agent picker",
+            true,
+        ) {
+            self.dialog = Some(Dialog::Add);
+            self.reset();
+        }
+        let zoom = rr(r.width() - 166., 74., 148., 38.);
+        surface(&p, zoom, 18, CARD, LINE);
+        if btn(
+            ui,
+            rr(zoom.left() + 3., 77., 32., 32.),
+            "minus",
+            "",
+            "Zoom out",
+            false,
+        ) {
+            self.z = (self.z / 1.12).max(0.28)
+        }
+        if btn(
+            ui,
+            rr(zoom.left() + 36., 77., 74., 32.),
+            "",
+            &format!("{}%", (z * 100.).round()),
+            "Fit canvas",
+            false,
+        ) {
+            self.fit(r)
+        }
+        if btn(
+            ui,
+            rr(zoom.right() - 35., 77., 32., 32.),
+            "plus",
+            "",
+            "Zoom in",
+            false,
+        ) {
+            self.z = (self.z * 1.12).min(2.)
+        }
+        surface(&p, dock, 28, CARD, LINE);
+        for (idx, (ic, tip)) in [
+            ("mouse-pointer-2", "Move by title bar"),
+            ("pencil", "Draw on a sketch"),
+            ("link-2", "Link sketch and agent"),
+            ("notebook-pen", "New sketch"),
+            ("sticky-note", "New note"),
+            ("expand", "Fit canvas"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if btn(
+                ui,
+                rr(
+                    dock.left() + 9. + 44. * idx as f32,
+                    dock.top() + 8.,
+                    40.,
+                    40.,
+                ),
+                ic,
+                "",
+                tip,
+                idx == self.tool,
+            ) {
+                self.reset();
+                match idx {
+                    0..=2 => {
+                        self.tool = idx;
+                        if idx == 2 {
+                            self.notice = "Select a sketch or agent terminal".into()
+                        }
+                        if idx == 1 {
+                            self.notice = "Draw inside a sketch sheet".into()
+                        }
+                    }
+                    3 => {
+                        let _ = self.add(SKETCH, ctx);
+                    }
+                    4 => {
+                        let _ = self.add(NOTE, ctx);
+                    }
+                    _ => self.fit(r),
+                }
+            }
+        }
+        if btn(
+            ui,
+            rr(dock.right() - 110., dock.top() + 8., 101., 40.),
+            "square-terminal",
+            "Agent",
+            "New terminal",
+            true,
+        ) {
+            self.reset();
+            self.dialog = Some(Dialog::Add);
+        }
+        if !self.notice.is_empty() {
+            let n = Rect::from_center_size(dock.center() - vec2(0., 53.), vec2(485., 32.));
+            p.rect_filled(n, 14, CARD);
+            p.text(
+                n.center(),
+                Align2::CENTER_CENTER,
+                self.notice.chars().take(72).collect::<String>(),
+                FontId::proportional(13.),
+                INK,
+            );
+        }
     }
-}
-fn n_pos(n: &Node) -> Pos2 {
-    pos2(n.x, n.y)
-}
-impl eframe::App for Studio {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        let time = ctx.input(|i| i.time);
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(BG))
+    fn modal(&mut self, ctx: &Context, r: Rect, d: Dialog, time: f64) {
+        let size = vec2(
+            472.,
+            match d {
+                Dialog::Add => 348.,
+                Dialog::Send(..) => 455.,
+                _ => 197.,
+            },
+        );
+        let boxr = Rect::from_center_size(r.center(), size);
+        let veil = ctx.layer_painter(LayerId::new(Order::Middle, Id::new("shade")));
+        veil.rect_filled(r, 0, Color32::from_black_alpha(94));
+        Area::new(Id::new("dialog"))
+            .order(Order::Foreground)
+            .fixed_pos(boxr.min)
+            .movable(false)
             .show(ctx, |ui| {
-                let r = ui.max_rect();
-                if self.step < 3 {
-                    self.intro(ui, r, time)
-                } else {
-                    self.board(ui, r, time)
+                ui.set_min_size(size);
+                let root = ui.min_rect().min;
+                let pos = |x, y| root + vec2(x, y);
+                let field = |x, y, w, h| Rect::from_min_size(pos(x, y), vec2(w, h));
+                let p = ui.painter().clone();
+                surface(&p, field(0., 0., size.x, size.y), 22, CARD, LINE);
+                let cancel = btn(ui, field(413., 16., 36., 36.), "x", "", "Cancel", false)
+                    || ctx.input(|i| i.key_pressed(Key::Escape));
+                if cancel {
+                    self.dialog = None;
+                    self.reset();
+                    return;
+                }
+                let bottom = size.y - 62.;
+                let mut ok = "Open terminal";
+                match d {
+                    Dialog::Add => {
+                        text(&p, pos(24., 34.), "New terminal", 22., INK, true);
+                        text(&p, pos(25., 80.), "Choose a session", 14., SOFT, true);
+                        for (k, ic) in ["asterisk", "square-terminal", "sparkles", "terminal"]
+                            .iter()
+                            .enumerate()
+                        {
+                            let card = field(23. + k as f32 * 107., 99., 101., 74.);
+                            let h = ui
+                                .interact(card, Id::new(("agent", k)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if h.clicked() {
+                                self.chosen = k;
+                                self.notice.clear();
+                            }
+                            let sel = self.chosen == k;
+                            p.rect(
+                                card,
+                                13,
+                                if sel {
+                                    Color32::from_rgb(223, 235, 212)
+                                } else if h.hovered() {
+                                    HOVER
+                                } else {
+                                    PAPER
+                                },
+                                (1., if sel { GREEN } else { LINE }),
+                                StrokeKind::Inside,
+                            );
+                            icon(
+                                &p,
+                                card.center() - vec2(0., 11.),
+                                ic,
+                                23.,
+                                [
+                                    Color32::from_rgb(182, 80, 38),
+                                    GREEN,
+                                    Color32::from_rgb(56, 87, 177),
+                                    SOFT,
+                                ][k],
+                            );
+                            p.text(
+                                card.center() + vec2(0., 17.),
+                                Align2::CENTER_CENTER,
+                                NAMES[k],
+                                FontId::proportional(14.),
+                                INK,
+                            );
+                        }
+                        text(&p, pos(24., 202.), "Working folder", 14., SOFT, true);
+                        if ui
+                            .put(
+                                field(24., 219., 421., 40.),
+                                TextEdit::singleline(&mut self.data.folder)
+                                    .margin(10.)
+                                    .font(FontId::proportional(14.)),
+                            )
+                            .changed()
+                        {
+                            self.notice.clear();
+                            self.dirty = true;
+                        }
+                    }
+                    Dialog::Send(a, b) => {
+                        let sketch_item = self.find(a);
+                        let dest = self.find(b);
+                        text(
+                            &p,
+                            pos(24., 34.),
+                            &format!("Link sketch to {}", dest.name()),
+                            21.,
+                            INK,
+                            true,
+                        );
+                        let z = (410. / sketch_item.w).min(170. / (sketch_item.h - 38.));
+                        let preview = Rect::from_center_size(
+                            pos(235., 149.),
+                            vec2(sketch_item.w, sketch_item.h - 38.) * z,
+                        );
+                        p.rect(preview, 8, PAPER, (1., LINE), StrokeKind::Inside);
+                        sketch(&p, sketch_item, preview, z);
+                        text(
+                            &p,
+                            pos(24., 252.),
+                            "Saves a PNG here and submits it to the current CLI prompt.",
+                            14.,
+                            INK,
+                            false,
+                        );
+                        text(
+                            &p,
+                            pos(24., 274.),
+                            &dest.folder.chars().take(59).collect::<String>(),
+                            13.,
+                            SOFT,
+                            false,
+                        );
+                        text(
+                            &p,
+                            pos(24., 297.),
+                            "Check that the agent is ready at an empty prompt. Uses credits.",
+                            13.,
+                            SOFT,
+                            false,
+                        );
+                        ui.put(
+                            field(24., 313., 423., 47.),
+                            TextEdit::singleline(&mut self.task)
+                                .margin(9.)
+                                .font(FontId::proportional(14.)),
+                        );
+                        ok = "Link & send";
+                    }
+                    Dialog::Close(id) => {
+                        text(
+                            &p,
+                            pos(24., 38.),
+                            &format!("Remove {}?", self.find(id).name()),
+                            21.,
+                            INK,
+                            true,
+                        );
+                        text(
+                            &p,
+                            pos(24., 85.),
+                            if self.find(id).kind < 4 {
+                                "This ends the live process and removes this terminal."
+                            } else {
+                                "This removes the sheet and its links from this board."
+                            },
+                            15.,
+                            SOFT,
+                            false,
+                        );
+                        ok = "Remove";
+                    }
+                    Dialog::Quit => {
+                        text(&p, pos(24., 38.), "End live sessions?", 21., INK, true);
+                        text(
+                            &p,
+                            pos(24., 85.),
+                            "The layout is saved. Running processes will stop.",
+                            15.,
+                            SOFT,
+                            false,
+                        );
+                        ok = "End sessions";
+                    }
+                }
+                if !self.notice.is_empty() {
+                    text(
+                        &p,
+                        pos(24., bottom - 14.),
+                        &self.notice.chars().take(65).collect::<String>(),
+                        12.,
+                        Color32::DARK_RED,
+                        false,
+                    );
+                }
+                if btn(ui, field(195., bottom, 88., 38.), "", "Cancel", "", false) {
+                    self.dialog = None;
+                    self.reset();
+                }
+                if btn(ui, field(295., bottom, 151., 38.), "", ok, "", true) {
+                    let result = match d {
+                        Dialog::Add => self.add(self.chosen, ctx),
+                        Dialog::Send(a, b) => self.send_image(a, b, time),
+                        Dialog::Close(id) => {
+                            self.terms.remove(&id);
+                            self.drafts.remove(&id);
+                            self.data.items.retain(|o| o.id != id);
+                            self.data.links.retain(|&(a, b)| a != id && b != id);
+                            self.reset();
+                            self.dirty = true;
+                            self.dialog = None;
+                            Ok(())
+                        }
+                        Dialog::Quit => {
+                            self.allow_exit = true;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                            Ok(())
+                        }
+                    };
+                    if let Err(e) = result {
+                        self.notice = e;
+                    }
                 }
             });
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let time = ctx.input(|i| i.time);
+        let r = ctx.screen_rect();
+        if self.frames == 0 {
+            self.fit(r);
+            self.frames = 1;
+        }
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_exit
+            && self.shot.is_empty()
+            && self.terms.values().any(|t| !t.ended)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Quit);
+            self.notice.clear();
+        }
+        if let Some((id, when)) = self.pending {
+            if time >= when {
+                self.pending = None;
+                if let Some(t) = self.terms.get(&id) {
+                    self.notice = match t.send(b"\r") {
+                        Ok(()) => "Sent to the terminal. Check the agent response.".into(),
+                        Err(e) => e,
+                    };
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(45));
+            }
+        }
+        let modal = self.dialog.is_some();
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(PAPER))
+            .show(ctx, |ui| {
+                if modal {
+                    ui.disable();
+                }
+                self.board(ui, r, ctx);
+            });
+        if let Some(d) = self.dialog {
+            self.modal(ctx, r, d, time)
+        } else if !modal && self.pending.is_none() {
+            if let Some(t) = self
+                .focus
+                .and_then(|id| self.terms.get(&id))
+                .filter(|t| !t.ended)
+            {
+                if let Err(e) = t.keyboard(ctx) {
+                    self.notice = e;
+                }
+            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.reset();
+            }
+        }
         if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
-            self.save_doc();
+            self.save_board()
         }
         if !self.shot.is_empty() {
             self.frames += 1;
             ctx.request_repaint();
-            if self.frames == 60 {
+            if self.frames == 145 {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
             }
-            let events = ctx.input(|i| i.events.clone());
-            for e in &events {
-                if let Event::Screenshot { image, .. } = e {
-                    let out = fs::File::create(format!("{}.png", self.shot)).unwrap();
-                    let mut enc =
-                        png::Encoder::new(out, image.size[0] as u32, image.size[1] as u32);
+            for event in ctx.input(|i| i.events.clone()) {
+                if let Event::Screenshot { image, .. } = event {
+                    let mut enc = png::Encoder::new(
+                        fs::File::create(format!("{ROOT}/build/{}.png", self.shot)).unwrap(),
+                        image.size[0] as u32,
+                        image.size[1] as u32,
+                    );
                     enc.set_color(png::ColorType::Rgba);
                     enc.set_depth(png::BitDepth::Eight);
                     enc.write_header()
@@ -795,164 +1318,235 @@ impl eframe::App for Studio {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.save_doc();
+        self.save_board();
     }
 }
 fn main() -> eframe::Result {
     let shot = std::env::args()
         .nth(1)
-        .filter(|s| matches!(s.as_str(), "intro" | "workspace" | "inspector"))
+        .filter(|s| matches!(s.as_str(), "paper" | "picker" | "shell"))
         .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1240., 760.])
-            .with_min_inner_size([910., 590.]),
+            .with_inner_size([1220., 770.])
+            .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
     eframe::run_native(
-        "Folio Studio",
+        "Folio Paper",
         options,
         Box::new(move |cc| {
+            let ctx = &cc.egui_ctx;
             let mut fonts = FontDefinitions::default();
-            let mut family = fonts.families[&FontFamily::Proportional].clone();
-            for (name, file) in [("ui", "segoeui"), ("strong", "segoeuib")] {
+            for (name, family, file) in [
+                ("body", FontFamily::Proportional, "segoeui"),
+                ("bold", FontFamily::Name("bold".into()), "seguisb"),
+                ("code", FontFamily::Monospace, "consola"),
+            ] {
+                let mut list = fonts.families[&if name == "code" {
+                    FontFamily::Monospace
+                } else {
+                    FontFamily::Proportional
+                }]
+                    .clone();
                 if let Ok(bytes) = fs::read(format!("C:/Windows/Fonts/{file}.ttf")) {
                     fonts
                         .font_data
                         .insert(name.into(), FontData::from_owned(bytes).into());
-                    if name == "strong" {
-                        family.insert(0, name.into());
-                    } else {
-                        fonts
-                            .families
-                            .get_mut(&FontFamily::Proportional)
-                            .unwrap()
-                            .insert(0, name.into());
-                    }
+                    list.insert(0, name.into());
                 }
+                fonts.families.insert(family, list);
             }
+            fonts.font_data.insert(
+                "lucide".into(),
+                FontData::from_static(include_bytes!("../assets/lucide.ttf")).into(),
+            );
             fonts
                 .families
-                .insert(FontFamily::Name("bold".into()), family);
-            cc.egui_ctx.set_fonts(fonts);
-            let path = PathBuf::from("U:/Personal TLDRAW/data/studio.json");
-            fs::create_dir_all(path.parent().unwrap())?;
-            let doc = if shot.is_empty() && path.exists() {
-                serde_json::from_slice(&fs::read(&path)?)?
+                .insert(FontFamily::Name("lucide".into()), vec!["lucide".into()]);
+            ctx.set_fonts(fonts);
+            let mut style = Visuals::light();
+            style.extreme_bg_color = PAPER;
+            style.selection.bg_fill = Color32::from_rgb(178, 209, 185);
+            style.override_text_color = Some(INK);
+            ctx.set_visuals(style);
+            let path = PathBuf::from(ROOT).join("data/paper.json");
+            let mut data = Book::default();
+            fs::create_dir_all(&data.folder)?;
+            let lock = if shot.is_empty() {
+                use std::os::windows::fs::OpenOptionsExt;
+                let lock = fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .share_mode(0)
+                    .open(path.with_extension("lock"))?;
+                if path.exists() {
+                    data = serde_json::from_slice(&fs::read(&path)?)?;
+                }
+                Some(lock)
             } else {
-                Doc::default()
+                None
             };
-            let step = if shot == "intro" {
-                2
-            } else if path.exists() || !shot.is_empty() {
-                3
-            } else {
-                0
-            };
-            let selected = if shot == "inspector" { Some(1) } else { None };
-            Ok(Box::new(Studio {
-                doc,
+            let mut app = App {
+                data,
                 path,
-                step,
-                selected,
-                started: 0.,
+                texture: grain(ctx),
+                terms: HashMap::new(),
+                drafts: HashMap::new(),
+                focus: None,
+                chosen: 0,
                 tool: 0,
+                source: None,
+                dialog: None,
                 pan: Vec2::ZERO,
                 z: 1.,
-                from: None,
-                run: None,
+                dirty: false,
+                notice: String::new(),
+                task: "Build the prototype from this sketch using our conversation as context."
+                    .into(),
+                allow_exit: false,
                 shot,
                 frames: 0,
-                error: false,
-                dirty: false,
-            }))
+                pending: None,
+                _lock: lock,
+            };
+            if app.shot == "picker" {
+                app.dialog = Some(Dialog::Add);
+            }
+            if app.shot == "shell" {
+                app.data.items.truncate(1);
+                app.add(3, ctx).unwrap();
+                app.terms[&3].send(b"Write-Output (41+1)\r").unwrap();
+            }
+            Ok(Box::new(app))
         }),
     )
 }
 #[cfg(test)]
-mod tests {
+mod test {
     use super::*;
-    fn example() -> Studio {
-        Studio {
-            doc: Doc::default(),
-            path: std::env::temp_dir().join(format!("studio-test-{}.json", std::process::id())),
-            step: 3,
-            selected: None,
-            started: 0.,
-            tool: 0,
-            pan: Vec2::ZERO,
-            z: 1.,
-            from: None,
-            run: None,
-            shot: String::new(),
-            frames: 0,
-            error: false,
-            dirty: true,
-        }
-    }
     #[test]
-    fn persistence() {
-        let mut s = example();
-        s.save_doc();
-        assert!(!s.error);
-        s.doc.nodes[1].body = "Three stars".into();
-        s.dirty = true;
-        s.save_doc();
-        let d: Doc = serde_json::from_slice(&fs::read(&s.path).unwrap()).unwrap();
-        assert_eq!(d.nodes[1].body, "Three stars");
-        assert_eq!(d.links, vec![(0, 1), (1, 2)]);
-        fs::remove_file(s.path).unwrap();
+    fn linked_pixels() {
+        let mut a = Item::new(1, SKETCH, 0., 0., String::new());
+        assert!(a.image().is_err());
+        a.lines.push(vec![[10., 10.], [90., 90.]]);
+        let pix = tiny_skia::Pixmap::decode_png(&a.image().unwrap()).unwrap();
+        assert_eq!(pix.width(), 930);
+        assert_eq!(pix.pixel(32, 32).unwrap().red(), 51);
+        assert_eq!(pix.pixel(280, 160).unwrap().red(), 255);
     }
-    #[test]
-    fn interaction() {
-        let ctx = Context::default();
-        let mut f = FontDefinitions::default();
+}
+#[cfg(test)]
+#[test]
+fn canvas_workflow() {
+    let ctx = Context::default();
+    let mut f = FontDefinitions::default();
+    for name in ["bold", "lucide"] {
         f.families.insert(
-            FontFamily::Name("bold".into()),
+            FontFamily::Name(name.into()),
             f.families[&FontFamily::Proportional].clone(),
         );
-        ctx.set_fonts(f);
-        let mut s = example();
-        let frame = |s: &mut Studio, events: Vec<Event>| {
-            let _ = ctx.run(
-                RawInput {
-                    screen_rect: Some(rect(0., 0., 1240., 760.)),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                        s.board(ui, ui.max_rect(), 1.);
-                    });
-                },
-            );
-        };
-        let click = |s: &mut Studio, pos: Pos2| {
-            for pressed in [true, false] {
-                frame(
-                    s,
-                    vec![
-                        Event::PointerMoved(pos),
-                        Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::default(),
-                        },
-                    ],
-                );
-            }
-        };
-        frame(&mut s, vec![]);
-        frame(&mut s, vec![]);
-        click(&mut s, pos2(620., 285.));
-        assert_eq!(s.selected, Some(1));
-        s.selected = None;
-        frame(&mut s, vec![]);
-        click(&mut s, pos2(546., 707.));
-        assert_eq!(s.tool, 2);
-        click(&mut s, pos2(320., 320.));
-        click(&mut s, pos2(620., 285.));
-        assert_eq!(s.doc.links, vec![(1, 2)]);
     }
+    ctx.set_fonts(f);
+    let path = Path::new(ROOT).join("build/qa-local");
+    fs::create_dir_all(&path).unwrap();
+    let mut app = App {
+        data: Book::default(),
+        path: path.join("test.json"),
+        texture: grain(&ctx),
+        terms: HashMap::new(),
+        drafts: HashMap::new(),
+        focus: None,
+        chosen: 0,
+        tool: 0,
+        source: None,
+        dialog: None,
+        pan: Vec2::ZERO,
+        z: 1.,
+        dirty: false,
+        notice: String::new(),
+        task: "Only read this file".into(),
+        allow_exit: false,
+        shot: String::new(),
+        frames: 0,
+        pending: None,
+        _lock: None,
+    };
+    app.data.items.truncate(1);
+    app.data.folder = path.display().to_string();
+    let r = rr(0., 0., 1220., 770.);
+    let frame = |a: &mut App, events: Vec<Event>| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(r),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    if a.dialog.is_some() {
+                        ui.disable();
+                    }
+                    a.board(ui, r, ctx);
+                });
+                if let Some(d) = a.dialog {
+                    a.modal(ctx, r, d, 1.)
+                }
+            },
+        );
+    };
+    let click = |a: &mut App, pos: Pos2, end: Pos2| {
+        frame(a, vec![]);
+        frame(a, vec![]);
+        for pressed in [true, false] {
+            let pos = if pressed { pos } else { end };
+            frame(
+                a,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::default(),
+                    },
+                ],
+            );
+            if pressed && pos != end {
+                frame(a, vec![Event::PointerMoved(end)]);
+            }
+        }
+    };
+    click(&mut app, pos2(322., 325.), pos2(421., 387.));
+    assert!(!app.find(1).lines.is_empty());
+    click(&mut app, pos2(1133., 31.), pos2(1133., 31.));
+    assert!(app.dialog == Some(Dialog::Add));
+    click(&mut app, pos2(766., 343.), pos2(766., 343.));
+    assert_eq!(app.chosen, 3);
+    click(&mut app, pos2(752., 519.), pos2(752., 519.));
+    assert!(app.terms.contains_key(&3), "{}", app.notice);
+    let o = app.find(3);
+    let corner =
+        r.center() - vec2(0., 14.) + app.pan + vec2(o.x + o.w, o.y + o.h) * app.z - vec2(10., 10.);
+    click(&mut app, corner, corner - vec2(66., 34.));
+    assert!(app.find(3).w < 550.);
+    let t = &app.terms[&3];
+    t.send(b"$s=Read-Host; if($s.Contains('folio-sketch-')){Write-Output (70+11+1000)}\r")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    // Substitute only the provider selector in this isolated test. PowerShell reads text without executing it.
+    app.data.items.iter_mut().find(|v| v.id == 3).unwrap().kind = 1;
+    app.choose_link(1);
+    app.choose_link(3);
+    assert!(matches!(app.dialog, Some(Dialog::Send(1, 3))));
+    app.send_image(1, 3, 0.).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    app.terms[&3].send(b"\r").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert!(app.terms[&3].contains("1081"));
+    assert!(app.data.links.contains(&(1, 3)));
+    app.save_board();
+    let restored: Book = serde_json::from_slice(&fs::read(app.path).unwrap()).unwrap();
+    assert_eq!(restored.links, vec![(1, 3)]);
 }

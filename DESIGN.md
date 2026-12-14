@@ -5,3 +5,5 @@ Treat visual design and interaction quality as acceptance criteria for every fea
 - Show provider, role, progress, errors, direction of sharing and cancellation. No hidden sharing or silent retries.
 - Review a rendered board at normal and narrow sizes before claiming polish. Exercise hover, drag, click, zoom, drawing, restart and keyboard paths. Record gaps honestly in HANDOFF.md.
 Rust Studio direction takes priority. Read rust/DESIGN-STUDY.md. Favor inline controls, responsive side inspectors, animated teaching examples and restrained motion. Avoid OS-style forms that hide the canvas.
+Owner correction supersedes inspector guidance including rust/DESIGN-STUDY.md. No pinned agent form. Use real embedded terminals and compact creation dialogs, Lucide SVG icons, and Maestri recording as reference. Rust only. Await design selection before implementation.
+Paper selected. Cream grain, warm ink, green accents, Lucide icons, floating palette, centered terminal picker, resizable live terminal panes and a composer. Sketch handoffs must show the destination and exact image before submitting.
