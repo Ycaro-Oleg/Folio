@@ -857,13 +857,15 @@ impl Terminal {
             } else {
                 let a = if age < 1.1 { 1. } else { (1.4 - age) / 0.3 };
                 let font = FontId::proportional(12. * z.clamp(0.7, 1.2));
-                let g = p.layout_no_wrap(msg, font, FG.gamma_multiply(a));
+                // The theme accent and its ink keep the pill legible on Paper and Night paper.
+                let th = crate::theme::t();
+                let g = p.layout_no_wrap(msg, font, th.accent_ink.gamma_multiply(a));
                 let pill = Rect::from_center_size(
                     pos2(r.center().x, r.top() + 16. * z),
                     g.size() + vec2(22. * z, 9. * z),
                 );
-                p.rect_filled(pill, pill.height() / 2., Color32::from_rgb(29, 94, 73).gamma_multiply(a));
-                p.galley(pill.center() - g.size() / 2., g, FG);
+                p.rect_filled(pill, pill.height() / 2., th.accent.gamma_multiply(a));
+                p.galley(pill.center() - g.size() / 2., g, th.accent_ink);
                 ctx.request_repaint_after(Duration::from_millis(30));
             }
         }
