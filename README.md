@@ -12,10 +12,12 @@ Folio is a single native executable (Rust, egui). No browser, no account, no tel
 
 - **Infinite paper canvas.** Smooth, tapered ink with six warm colors and a highlighter, shapes, arrows, text, sticky notes, sketch sheets and images. Selection with snapping guides, undo and redo for everything.
 - **Real agent terminals.** Claude Code, Codex, Gemini CLI, PowerShell and WSL Bash run in resizable ConPTY panes with full color, mouse support, selection and scrollback. Each agent has a role (Planner, Builder, Reviewer, Researcher or your own) and a live status: Starting, Working, Needs input, Idle or Exited.
+- **Frames and find.** Group work into titled frames that carry their contents, jump between them with Shift+F, and find any note, label or terminal with Ctrl+F.
+- **Agents that talk, with your approval.** Linked agents can message each other through Folio. Every message waits on a card in the receiving pane until you approve, edit or decline it, and Continue last conversation picks a session back up after a restart. New crew opens a Planner, Builder and Reviewer already linked.
 - **Explicit links.** Context flows only along links. Before anything reaches an agent, a review sheet shows the destination folder, every note and image, and the task text. Particles travel along the links as context moves, and each agent keeps a handoff history.
 - **Optional canvas access.** Turn it on for one agent and it can read the board and add notes, sketches and links through a local MCP server. Every agent edit applies as one step with a banner: Undo restores the board, Review highlights what changed.
-- **A library that keeps up.** Projects in nested folders, search, inline rename, drag and drop, a recoverable trash, PNG and portable `.folio` export.
-- **Keyboard first.** A command palette (Ctrl+K) reaches every action, a shortcut sheet (? or F1) teaches the keys, and Paper and Night paper themes follow your preference. Motion respects the Windows animation setting.
+- **A library that keeps up.** Projects in nested folders, search, inline rename, drag and drop, a recoverable trash, PNG and portable `.folio` export. Exports look exactly like the board, a selection can be exported alone, and Ctrl+Shift+C copies it as an image for chat or docs.
+- **Keyboard first.** A command palette (Ctrl+K) reaches every action, a shortcut sheet (? or F1) teaches the keys, Tab moves through every control, and Paper and Night paper themes follow your preference. Interface scale goes from 90% to 125%, and motion respects the Windows animation setting.
 
 ## Feature tour
 
@@ -24,6 +26,20 @@ Folio is a single native executable (Rust, egui). No browser, no account, no tel
 ![Shapes, arrows, ink and a sketch sheet with a snapping guide](docs/screenshots/ink.png)
 
 The dock holds Select, Hand, Pen, Eraser, shapes, Text, Link, notes, sketches and image import. Pen strokes are smoothed and taper with speed; inside a sketch sheet they belong to the sheet, elsewhere they become free drawings. Shapes take labels, arrows snap to 15° with Shift, and moving a selection snaps edges and centers to nearby items. The style panel picks ink, size, outline or fill.
+
+### Connect and arrange
+
+![Arrows bound to cards and shapes, labeled links and a multi-selection with its align toolbar](docs/screenshots/connect.png)
+
+Arrows attach to the items they point at and follow them when they move; switch any arrow to a gentle curve. Links and arrows take labels. Select several items to align, distribute or lock them from the toolbar or with Alt keys, and resize a group in one drag.
+
+### Frames
+
+![A board organized into Research, Build and Review frames](docs/screenshots/frames.png)
+
+Press F and drag to make a frame, or Ctrl+Alt+F to wrap the selection in one. Items inside a frame move with it, dropping an item in adopts it, and the library lists frames first so you can jump to any of them. Exports draw frames too:
+
+![The same board exported as PNG](docs/screenshots/export.png)
 
 ### Start an agent
 
@@ -118,7 +134,13 @@ Nothing in the home folder is encrypted. Back it up like any other documents fol
 | Action | Keys |
 | --- | --- |
 | Select, Hand, Pen, Eraser | V, H, P, E |
-| Rectangle, Ellipse, Arrow, Text, Link | R, O, A, T, L |
+| Rectangle, Ellipse, Arrow, Text, Link, Frame | R, O, A, T, L, F |
+| Frame selection, go to next frame | Ctrl+Alt+F, Shift+F |
+| Find on canvas | Ctrl+F |
+| Align left, right, top, bottom; distribute | Alt+A, Alt+D, Alt+W, Alt+S; Alt+Shift+H or V |
+| Lock or unlock | Shift+L |
+| Copy as image, export selection | Ctrl+Shift+C, Ctrl+Shift+E |
+| Interface scale | Ctrl+=, Ctrl+-, Ctrl+0 |
 | New note, New sketch | N, S |
 | Command palette | Ctrl+K (Ctrl+Shift+P inside a terminal) |
 | Search projects, rename | Ctrl+P, F2 |
@@ -159,9 +181,9 @@ Some tests start the installed Claude Code, Codex and Gemini CLIs (version and s
 
 ## Roadmap
 
-- Agent-to-agent messages over links with on-board approval, and resuming agent sessions after a restart.
-- Arrows bound to the items they connect, group resize, align and distribute.
-- Faster rendering for very large boards, UI scaling, and fuller keyboard and screen reader support.
+- Per-pane session resume for Codex and Gemini (Claude already resumes its own pane's conversation).
+- SVG export, and dash styles for shapes and arrows.
+- Screen reader support.
 - Signed releases and a simpler install and update path.
 - More agent CLIs, with capability checks before linking.
 
