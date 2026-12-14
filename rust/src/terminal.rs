@@ -4,7 +4,8 @@
 //! while the canvas zooms (only pane resizes reflow), draws 16/256/truecolor cells with
 //! bold, italic, underline and inverse, a blinking cursor, mouse selection, scrollback with
 //! an auto-hiding scrollbar, and an overlay to restart an exited session. [`Terminal::status`]
-//! derives Starting, Working, Waiting, Idle or Exited from output activity and process state.
+//! derives Starting, Working, Needs input, Idle or Exited from the screen and process state.
+use crate::theme::{fade, mix, t, NIGHT};
 use eframe::egui::{text::LayoutJob, *};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::{
@@ -71,14 +72,101 @@ struct Proc {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
 }
-/// What a session is doing, derived from its output and process state.
+/// What a session is doing, derived from its screen and process state.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Status {
     Starting,
     Idle,
     Working,
-    Waiting,
+    /// The program shows a question, an approval or trust prompt, or a choice list.
+    NeedsInput,
     Exited(Option<u32>),
+}
+/// Visible changes within this long of now mean the program is working.
+const BUSY: Duration = Duration::from_millis(1200);
+/// A new session counts as started once its screen held still this long.
+const SETTLE: Duration = Duration::from_millis(900);
+/// A prompt whose text (spinners and timers aside) held still this long needs the user, even
+/// while a spinner beside it keeps the screen changing.
+const ASK_CALM: Duration = Duration::from_millis(500);
+/// Output within this long of a keystroke is the echo of typing, not work.
+const ECHO: Duration = Duration::from_millis(350);
+/// Watches the live screen for the status chip: when its text last changed, both as shown
+/// and with spinner glyphs and digits taken out, and whether its last lines ask the user
+/// something. Output that leaves the text unchanged (cursor blinks, identical redraws, title
+/// updates) is not work.
+#[derive(Default, Debug)]
+pub struct Watch {
+    generation: u64,
+    raw: u64,
+    calm: u64,
+    raw_at: Option<Instant>,
+    calm_at: Option<Instant>,
+    asks: bool,
+}
+impl Watch {
+    /// Takes in the live screen's rows after output that arrived at `at`.
+    pub fn observe(&mut self, rows: &[String], at: Instant) {
+        use std::hash::{Hash, Hasher};
+        let hash = |s: &str| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.hash(&mut h);
+            h.finish()
+        };
+        let text = rows.join("\n");
+        let calm: String = text.chars().filter(|c| !spinner_glyph(*c) && !c.is_ascii_digit()).collect();
+        let (raw, calm) = (hash(&text), hash(&calm));
+        // The first visible text counts as a change; a blank screen is no output yet.
+        if raw != self.raw && (self.raw_at.is_some() || !text.trim().is_empty()) {
+            self.raw = raw;
+            self.raw_at = Some(at);
+        }
+        if calm != self.calm && self.raw_at.is_some() {
+            self.calm = calm;
+            self.calm_at = Some(at);
+        }
+        // Tall panes leave blank rows below a prompt: look at the last lines with content.
+        let mut lines: Vec<&str> = rows.iter().map(|l| l.trim_end()).collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        self.asks = asks_for_input(&lines[lines.len().saturating_sub(16)..].join("\n"));
+    }
+    /// The state at `now`, given the last keystroke. Starting until the screen shows text.
+    pub fn status(&self, now: Instant, input: Option<Instant>) -> Status {
+        let Some(changed) = self.raw_at else {
+            return Status::Starting;
+        };
+        let calm = now.saturating_duration_since(self.calm_at.unwrap_or(changed));
+        if self.asks && calm >= ASK_CALM {
+            return Status::NeedsInput;
+        }
+        let echo = input.is_some_and(|i| changed.saturating_duration_since(i) < ECHO);
+        if now.saturating_duration_since(changed) < BUSY && !echo {
+            Status::Working
+        } else if self.asks {
+            Status::NeedsInput
+        } else {
+            Status::Idle
+        }
+    }
+    /// Time from `now` until the state can change without new output.
+    pub fn due(&self, now: Instant, settled: bool) -> Option<Duration> {
+        let changed = self.raw_at?;
+        let mut at = vec![changed + BUSY];
+        if !settled {
+            at.push(changed + SETTLE);
+        }
+        if self.asks {
+            at.push(self.calm_at.unwrap_or(changed) + ASK_CALM);
+        }
+        at.into_iter().filter(|t| *t > now).map(|t| t - now).min()
+    }
+}
+/// Spinner frames the agent CLIs animate beside a prompt or while working: Braille dots
+/// (Gemini and most Node CLIs), Claude Code's stars and the quarter circles.
+fn spinner_glyph(c: char) -> bool {
+    ('\u{2800}'..='\u{28FF}').contains(&c) || "·✢✳✶✻✽✺✹✷✸◐◓◑◒◴◷◶◵".contains(c)
 }
 /// A text selection in cell coordinates. Rows count from the top of the live screen,
 /// so rows in the scrollback are negative and the selection follows content when scrolling.
@@ -120,7 +208,9 @@ pub struct Terminal {
     spawned: Instant,
     input: Cell<Option<Instant>>,
     settled: bool,
-    waiting: (u64, bool),
+    watch: Watch,
+    /// Distinguishes this session from any other, including a later one in the same pane.
+    pub serial: u64,
     selection: Cell<Option<Selection>>,
     toast: RefCell<Option<(String, Instant)>>,
     skip_text: RefCell<Option<String>>,
@@ -333,7 +423,11 @@ impl Terminal {
             spawned: Instant::now(),
             input: Cell::new(None),
             settled: false,
-            waiting: (u64::MAX, false),
+            watch: Watch::default(),
+            serial: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
             selection: Cell::new(None),
             toast: RefCell::new(None),
             skip_text: RefCell::new(None),
@@ -461,51 +555,32 @@ impl Terminal {
             let a = self.activity.lock().unwrap();
             (a.last, a.generation)
         };
-        let Some(last) = last else {
-            return Status::Starting;
-        };
-        let quiet = last.elapsed();
+        if let Some(at) = last.filter(|_| self.watch.generation != generation) {
+            let mut p = self.parser.lock().unwrap();
+            let offset = p.screen().scrollback();
+            p.set_scrollback(0);
+            let cols = p.screen().size().1;
+            let rows: Vec<String> = p.screen().rows(0, cols).collect();
+            p.set_scrollback(offset);
+            drop(p);
+            self.watch.observe(&rows, at);
+            self.watch.generation = generation;
+        }
+        let now = Instant::now();
+        let status = self.watch.status(now, self.input.get());
         if !self.settled {
-            if quiet >= Duration::from_millis(900) || self.spawned.elapsed() > Duration::from_secs(25) {
+            let still = self.watch.raw_at.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE);
+            if still || status == Status::NeedsInput || self.spawned.elapsed() > Duration::from_secs(25) {
                 self.settled = true;
             } else {
                 return Status::Starting;
             }
         }
-        // Output within 350 ms of a keystroke is echo, not work.
-        let echo = self
-            .input
-            .get()
-            .is_some_and(|i| last.saturating_duration_since(i) < Duration::from_millis(350));
-        if quiet < Duration::from_millis(1200) && !echo {
-            return Status::Working;
-        }
-        if self.waiting.0 != generation && quiet >= Duration::from_millis(250) {
-            let mut p = self.parser.lock().unwrap();
-            let offset = p.screen().scrollback();
-            p.set_scrollback(0);
-            let (rows, cols) = p.screen().size();
-            let mut text: Vec<String> = p.screen().rows(0, cols).collect();
-            p.set_scrollback(offset);
-            // Look at the last lines with content: tall panes leave blank rows below a prompt.
-            while text.last().is_some_and(|l| l.trim().is_empty()) {
-                text.pop();
-            }
-            let tail = text[text.len().saturating_sub(rows.min(16) as usize)..].join("\n");
-            self.waiting = (generation, asks_for_input(&tail));
-        }
-        if self.waiting.1 {
-            Status::Waiting
-        } else {
-            Status::Idle
-        }
+        status
     }
     /// Time until the status may change without new output, for a scheduled repaint.
     pub fn status_due(&self) -> Option<Duration> {
-        let last = self.activity.lock().unwrap().last?;
-        let gone = last.elapsed();
-        let next = if self.settled { 1250 } else { 950 };
-        Duration::from_millis(next).checked_sub(gone)
+        self.watch.due(Instant::now(), self.settled)
     }
     /// Asks the program to exit: Ctrl+C twice for agents, Ctrl+C then `exit` for shells.
     pub fn stop(&mut self) {
@@ -838,7 +913,7 @@ impl Terminal {
                         .interact(pill, Id::new(("term-live", id)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
                     let hover = crate::motion::fade(&ctx, jump.id.with("h"), jump.hovered(), 0.11);
-                    p.rect_filled(pill, pill.height() / 2., Color32::from_rgb(58, 66, 58).gamma_multiply(0.92 + hover * 0.08));
+                    p.rect_filled(pill, pill.height() / 2., fade(mix(t().terminal, FG, 0.16 + hover * 0.06), 0.96));
                     p.rect_stroke(pill, pill.height() / 2., (1., Color32::from_white_alpha((40. + 50. * hover) as u8)), StrokeKind::Inside);
                     p.galley(pill.min + vec2(10. * z, 4. * z), g, FG);
                     if jump.clicked() {
@@ -1041,30 +1116,57 @@ fn mouse_report(button: u8, row: u16, col: u16, press: bool, sgr: bool) -> Vec<u
         vec![27, b'[', b'M', 32 + button, enc(col), enc(row)]
     }
 }
-/// True when the bottom of the screen shows an approval, trust or yes/no question.
+/// True when the bottom of the screen asks the user something: an approval, trust or yes/no
+/// question from Claude Code, Codex or Gemini CLI, or a numbered choice list with a pointer.
+/// Working indicators ("esc to interrupt", Gemini's "esc to cancel") are not questions.
 pub fn asks_for_input(text: &str) -> bool {
     let t = text.to_lowercase();
-    [
+    let cue = [
         "do you want",
         "do you trust",
         "would you like",
+        "trust this folder",
+        "trust the files",
         "allow once",
+        "allow always",
         "allow execution",
         "allow command",
+        "yes, allow",
+        "yes, proceed",
+        "don't ask again",
         "apply this change",
         "(y/n)",
         "[y/n]",
         "y/n]",
-        "yes, proceed",
-        "yes, allow",
+        "(yes/no)",
         "press enter to continue",
         "enter to confirm",
-        "trust this folder",
-        "trust the files",
+        "enter to select",
+        "waiting for user confirmation",
+        "waiting for your approval",
         "1. yes",
     ]
     .iter()
-    .any(|p| t.contains(p))
+    .any(|p| t.contains(p));
+    cue || choice_list(&t)
+}
+/// A numbered list with a pointer on one option and a second option below or above it, such
+/// as `❯ 1. Dark mode` and `2. Light mode`, inside a box or not. A prompt line such as
+/// `> 1. fix the build` being typed has no second option.
+fn choice_list(t: &str) -> bool {
+    let lines: Vec<&str> = t
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || "│┃|".contains(c)))
+        .collect();
+    let option = |l: &str| {
+        let digits = l.chars().take_while(char::is_ascii_digit).count();
+        digits > 0 && l[digits..].starts_with(". ")
+    };
+    let pointed = lines.iter().position(|l| {
+        let mut it = l.chars();
+        matches!(it.next(), Some('❯' | '›' | '>' | '●' | '▶' | '▸' | '→')) && option(it.as_str().trim_start())
+    });
+    pointed.is_some_and(|i| lines.iter().enumerate().any(|(j, l)| j != i && option(l)))
 }
 /// Word boundaries around a cell for double-click selection.
 fn word_bounds(s: &vt100::Screen, row: u16, col: u16) -> (u16, u16) {
@@ -1211,6 +1313,8 @@ fn joins_run(s: &str) -> bool {
 fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32)>, cursor: Cursor) {
     let (rows, cols) = (m.rows.min(s.size().0), m.cols.min(s.size().1));
     let cursor_at = s.cursor_position();
+    // Default cells show the pane body (t().terminal) underneath; it stays dark in both themes.
+    let base = t().terminal;
     for row in 0..rows {
         let y = m.origin.y + row as f32 * m.h;
         let abs = sel.map(|(_, off)| row as i32 - off);
@@ -1225,9 +1329,9 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
                     if selected {
                         return Some(SELECT);
                     }
-                    let (fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), DARK, false));
+                    let (fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), base, false));
                     let bg = if c.inverse() { fg } else { bg };
-                    (bg != DARK).then_some(bg)
+                    (bg != base).then_some(bg)
                 });
             if run.map(|r| r.1) != bg || col == cols {
                 if let Some((start, fill)) = run.take() {
@@ -1264,9 +1368,9 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
                 continue;
             }
             let text = c.contents();
-            let (mut fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), DARK, false));
+            let (mut fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), base, false));
             if c.inverse() {
-                fg = if bg == DARK { DARK } else { bg };
+                fg = bg;
             }
             let format = text::TextFormat {
                 font_id: if c.bold() { m.bold.clone() } else { m.regular.clone() },
@@ -1315,7 +1419,7 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
             if cursor == Cursor::Block {
                 p.rect_filled(cell, 1.5, CURSOR);
                 if let Some(c) = s.cell(row, cursor_at.1).filter(|c| c.has_contents()) {
-                    p.text(cell.center(), Align2::CENTER_CENTER, c.contents(), m.regular.clone(), DARK);
+                    p.text(cell.center(), Align2::CENTER_CENTER, c.contents(), m.regular.clone(), base);
                 }
             } else {
                 p.rect_stroke(cell.shrink(0.5), 1.5, (1., CURSOR.gamma_multiply(0.75)), StrokeKind::Inside);
@@ -1406,12 +1510,13 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
         p.rect_filled(
             band,
             CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 },
-            Color32::from_rgba_premultiplied(20, 22, 20, 235),
+            fade(mix(t().terminal, Color32::BLACK, 0.25), 0.94),
         );
         p.line_segment([band.left_top(), band.right_top()], (1., Color32::from_white_alpha(22)));
     }
     let bad = matches!(exited, Some(Some(c)) if c != 0 && c != 0xC000_013A);
-    let dot = if bad { Color32::from_rgb(246, 119, 103) } else { Color32::from_rgb(152, 156, 145) };
+    // The band is always dark: Night paper tokens read on it in both themes.
+    let dot = if bad { NIGHT.danger } else { NIGHT.faint };
     // Two choices: Continue (primary) and New session. Labels shorten in narrow panes.
     let wide = band.width() >= 600. * s;
     let (go_label, go_w, new_label, new_w) = if wide {
@@ -1447,10 +1552,10 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
     if exited.is_some() {
         p.circle_filled(text_at + vec2(4. * s, -8. * s), 4. * s, dot);
         p.text(text_at + vec2(16. * s, -8. * s), Align2::LEFT_CENTER, fit(title, 14. * s), FontId::new(14. * s, FontFamily::Name("bold".into())), FG);
-        p.text(text_at + vec2(16. * s, 11. * s), Align2::LEFT_CENTER, fit(&detail, 12. * s), FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
+        p.text(text_at + vec2(16. * s, 11. * s), Align2::LEFT_CENTER, fit(&detail, 12. * s), FontId::proportional(12. * s), NIGHT.muted);
     } else {
         p.text(text_at - vec2(0., 10. * s), Align2::CENTER_CENTER, title, FontId::new(15. * s, FontFamily::Name("bold".into())), FG);
-        p.text(text_at + vec2(0., 12. * s), Align2::CENTER_CENTER, detail, FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
+        p.text(text_at + vec2(0., 12. * s), Align2::CENTER_CENTER, detail, FontId::proportional(12. * s), NIGHT.muted);
     }
     if !resume {
         return (dark_button(ui, p, button, icon, label, Id::new(("term-restart", id)), s).clicked(), false);
@@ -1476,6 +1581,7 @@ fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id,
     let res = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    crate::ux::stop(ui, &res);
     let hover = crate::motion::fade(ui.ctx(), id.with("h"), res.hovered(), 0.11);
     let down = crate::motion::fade(ui.ctx(), id.with("d"), res.is_pointer_button_down_on(), 0.07);
     let r = r.shrink(down * 1.5);
@@ -1490,7 +1596,7 @@ fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id,
         FG
     };
     if res.has_focus() {
-        p.rect_stroke(r.expand(2.), 11. * s, (1.5, CURSOR), StrokeKind::Outside);
+        crate::theme::focus_ring(p, r, (9. * s) as u8, NIGHT.accent);
     }
     let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), FontId::new(14. * s, FontFamily::Name("bold".into())), FG).size().x);
     // Center icon and label together.
@@ -1590,11 +1696,249 @@ mod tests {
         assert_eq!(key_bytes(Key::F5, none, false, true, false).unwrap(), b"\x1b[15~");
         assert_eq!(key_bytes(Key::B, Modifiers::ALT, false, true, false).unwrap(), b"\x1bb");
         assert!(key_bytes(Key::Q, Modifiers::CTRL | Modifiers::ALT, false, true, false).is_none());
-        assert!(asks_for_input("Do you want to proceed?\n❯ 1. Yes\n  2. No"));
-        assert!(asks_for_input("Allow command? [Y/n]"));
-        assert!(asks_for_input("❯ Yes, I trust this folder\n  No, exit\n\nEnter to confirm · Esc to cancel"));
-        assert!(asks_for_input("1. Yes, allow Codex to work in this folder\nPress enter to continue"));
+    }
+    /// Screens as each CLI draws them in an 18 by 61 pane (a crew pane at 100%). The trust
+    /// prompts of Claude Code and Gemini and the idle screen of Codex are copied from real
+    /// startup screens; the others follow each CLI's approval, choice and working layouts.
+    const CLAUDE_TRUST: &str = "─────────────────────────────────────────────────────────────
+ Accessing workspace:
+ C:\\Projects\\checkout\\build\\terminal-qa
+ Quick safety check: Is this a project you created or one
+ you trust? (Like your own code, a well-known open source
+ project, or work from your team). If not, take a moment to
+ review what's in this folder first.
+ Claude Code'll be able to read, edit, and execute files
+ here.
+ Security guide
+ Trust the whole repository:
+ C:/Projects/checkout
+ ❯ No, exit
+   Yes, I trust this folder and its repository
+ enter to confirm · esc to cancel";
+    const CLAUDE_BASH: &str = "╭───────────────────────────────────────────────────────────╮
+│ Bash command                                              │
+│                                                           │
+│   cargo test --release                                    │
+│   Run the test suite                                      │
+│                                                           │
+│ Do you want to proceed?                                   │
+│ ❯ 1. Yes                                                  │
+│   2. Yes, and don't ask again for cargo test commands     │
+│   3. No, and tell Claude what to do differently (esc)     │
+╰───────────────────────────────────────────────────────────╯";
+    const CLAUDE_EDIT: &str = " Edit file src/onboarding.rs
+╭───────────────────────────────────────────────────────────╮
+│  12 -    let screens = 1;                                 │
+│  12 +    let screens = 3;                                 │
+╰───────────────────────────────────────────────────────────╯
+ Do you want to make this edit to onboarding.rs?
+ ❯ 1. Yes
+   2. Yes, allow all edits during this session (shift+tab)
+   3. No, and tell Claude what to do differently (esc)";
+    const CLAUDE_THEME: &str = " Let's get started.
+
+ Choose the text style that looks best with your terminal
+ To change this later, run /theme
+
+ ❯ 1. Dark mode ✔
+   2. Light mode
+   3. Dark mode (colorblind-friendly)
+   4. Light mode (colorblind-friendly)";
+    const CLAUDE_WORKING: &str = " ● I'll split the onboarding into three screens.
+
+ ✻ Pondering… (12s · ↑ 1.2k tokens · esc to interrupt)
+
+╭───────────────────────────────────────────────────────────╮
+│ >                                                         │
+╰───────────────────────────────────────────────────────────╯
+  ? for shortcuts";
+    const CLAUDE_IDLE: &str = " ● Done. The plan is in the brief note.
+
+╭───────────────────────────────────────────────────────────╮
+│ > Try \"write a test for onboarding.rs\"                    │
+╰───────────────────────────────────────────────────────────╯
+  ? for shortcuts";
+    const CODEX_TRUST: &str = "> You are running Codex in C:\\Projects\\checkout
+
+  Since this folder is version controlled, you may wish to
+  allow Codex to work in this folder without asking for
+  approval.
+
+› 1. Yes, allow Codex to work in this folder without asking
+     for approval
+  2. No, ask me to approve edits and commands
+
+  Press enter to continue";
+    const CODEX_EXEC: &str = "• Running cargo test --release
+
+  Would you like to run the following command?
+
+  $ cargo test --release
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for this command (a)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel";
+    const CODEX_WORKING: &str = "• Explored
+  └ Read onboarding.rs
+
+• Working (8s • esc to interrupt)
+
+
+› Ask Codex to do anything
+
+  gpt-5 medium · C:\\Projects\\checkout";
+    const CODEX_IDLE: &str = "╭─────────────────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.154.0)                              │
+│                                                         │
+│ model:     gpt-5 medium   /model to change              │
+│ directory: C:\\Projects\\checkout                         │
+╰─────────────────────────────────────────────────────────╯
+
+  Tip: Try the Desktop app. Run 'codex app' or visit
+  https://chatgpt.com/codex?app-landing-page=true
+
+› Ask Codex to do anything
+
+  gpt-5 medium · C:\\Projects\\checkout";
+    const GEMINI_TRUST: &str = " ╭─────────────────────────────────────────────────────────╮
+ │                                                         │
+ │ Do you trust the files in this folder?                  │
+ │                                                         │
+ │ Trusting a folder allows Gemini CLI to load its local   │
+ │ configurations, including custom commands, hooks, MCP   │
+ │ servers, agent skills, and settings. These              │
+ │ configurations could execute code on your behalf or     │
+ │ change the behavior of the CLI.                         │
+ │                                                         │
+ │ ● 1. Trust folder (terminal-qa)                         │
+ │   2. Trust parent folder (build)                        │
+ │   3. Don't trust                                        │
+ │                                                         │
+ ╰─────────────────────────────────────────────────────────╯";
+    const GEMINI_SHELL: &str = " ╭─────────────────────────────────────────────────────────╮
+ │ ?  Shell cargo test --release                           │
+ │                                                         │
+ │ cargo test --release                                    │
+ │                                                         │
+ │ Allow execution of: 'cargo'?                            │
+ │                                                         │
+ │ ● 1. Yes, allow once                                    │
+ │   2. Yes, allow always ...                              │
+ │   3. No, suggest changes (esc)                          │
+ ╰─────────────────────────────────────────────────────────╯
+ {spin} Waiting for user confirmation...";
+    const GEMINI_AUTH: &str = " ╭─────────────────────────────────────────────────────────╮
+ │ Get started                                             │
+ │                                                         │
+ │ How would you like to authenticate for this project?    │
+ │                                                         │
+ │ ● 1. Login with Google                                  │
+ │   2. Use Gemini API Key                                 │
+ │   3. Vertex AI                                          │
+ ╰─────────────────────────────────────────────────────────╯";
+    const GEMINI_WORKING: &str = " ✦ I'll read the onboarding module first.
+
+ {spin} Reading the project files (esc to cancel, {secs}s)
+
+ ╭─────────────────────────────────────────────────────────╮
+ │ >   Type your message or @path/to/file                  │
+ ╰─────────────────────────────────────────────────────────╯
+ ~\\checkout          no sandbox          gemini-2.5-pro";
+    const GEMINI_IDLE: &str = " ✦ The tests pass. Anything else?
+
+ ╭─────────────────────────────────────────────────────────╮
+ │ >   Type your message or @path/to/file                  │
+ ╰─────────────────────────────────────────────────────────╯
+ ~\\checkout          no sandbox          gemini-2.5-pro";
+    /// A screen as 18 rows: the snapshot at the top and blank rows below, like a tall pane.
+    fn screen(s: &str, spin: &str, secs: u32) -> Vec<String> {
+        let s = s.replace("{spin}", spin).replace("{secs}", &secs.to_string());
+        let mut rows: Vec<String> = s.lines().map(str::to_string).collect();
+        rows.resize(rows.len().max(18), String::new());
+        rows
+    }
+    #[test]
+    fn prompts_of_each_cli_read_as_needs_input() {
+        for (name, snap, asks) in [
+            ("Claude trust", CLAUDE_TRUST, true),
+            ("Claude bash approval", CLAUDE_BASH, true),
+            ("Claude edit approval", CLAUDE_EDIT, true),
+            ("Claude theme choice", CLAUDE_THEME, true),
+            ("Claude working", CLAUDE_WORKING, false),
+            ("Claude idle", CLAUDE_IDLE, false),
+            ("Codex trust", CODEX_TRUST, true),
+            ("Codex command approval", CODEX_EXEC, true),
+            ("Codex working", CODEX_WORKING, false),
+            ("Codex idle", CODEX_IDLE, false),
+            ("Gemini trust", GEMINI_TRUST, true),
+            ("Gemini shell approval", GEMINI_SHELL, true),
+            ("Gemini sign-in choice", GEMINI_AUTH, true),
+            ("Gemini working", GEMINI_WORKING, false),
+            ("Gemini idle", GEMINI_IDLE, false),
+        ] {
+            let mut w = Watch::default();
+            let t0 = Instant::now();
+            w.observe(&screen(snap, "⠋", 3), t0);
+            assert_eq!(w.asks, asks, "{name}");
+            // Once the screen holds still, prompts need the user and the rest is idle.
+            let later = w.status(t0 + Duration::from_secs(2), None);
+            assert_eq!(later, if asks { Status::NeedsInput } else { Status::Idle }, "{name}");
+        }
+        // A numbered list being typed at a prompt is not a choice list.
+        assert!(!asks_for_input("│ > 1. fix the build │\n? for shortcuts"));
         assert!(!asks_for_input("> \n? for shortcuts"));
+        assert!(asks_for_input("Allow command? [Y/n]"));
+    }
+    #[test]
+    fn status_follows_the_screen_not_the_output() {
+        let ms = |n: u64| Duration::from_millis(n);
+        let t0 = Instant::now();
+        let mut w = Watch::default();
+        assert_eq!(w.status(t0, None), Status::Starting);
+        // Escape sequences that draw nothing are not a first screen.
+        w.observe(&screen("", "", 0), t0);
+        assert_eq!(w.status(t0 + ms(2000), None), Status::Starting);
+        // Gemini's trust prompt: drawing it is work, a moment later it needs the user.
+        w.observe(&screen(GEMINI_TRUST, "", 0), t0);
+        assert_eq!(w.status(t0 + ms(100), None), Status::Working);
+        assert_eq!(w.status(t0 + ms(600), None), Status::NeedsInput);
+        assert_eq!(w.due(t0 + ms(100), true), Some(ms(400)));
+        // Gemini keeps writing (identical redraws, cursor and title updates): still a prompt.
+        for i in 1..20 {
+            w.observe(&screen(GEMINI_TRUST, "", 0), t0 + ms(600 + 100 * i));
+            assert_eq!(w.status(t0 + ms(650 + 100 * i), None), Status::NeedsInput);
+        }
+        // An approval with a spinner beside it changes the screen every frame: once the
+        // prompt itself held still for half a second it needs the user.
+        let t1 = t0 + ms(5000);
+        let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        for (i, s) in spin.iter().enumerate() {
+            w.observe(&screen(GEMINI_SHELL, s, 0), t1 + ms(100 * i as u64));
+            let expect = if i < 5 { Status::Working } else { Status::NeedsInput };
+            assert_eq!(w.status(t1 + ms(100 * i as u64 + 10), None), expect, "frame {i}");
+        }
+        // Working spinners without a question stay Working while they move, then go Idle.
+        let t2 = t1 + ms(5000);
+        for i in 0..20u64 {
+            w.observe(&screen(GEMINI_WORKING, spin[i as usize % 10], 3 + i as u32 / 10), t2 + ms(100 * i));
+            assert_eq!(w.status(t2 + ms(100 * i + 50), None), Status::Working, "Gemini working {i}");
+        }
+        w.observe(&screen(GEMINI_IDLE, "", 0), t2 + ms(2000));
+        assert_eq!(w.status(t2 + ms(2100), None), Status::Working);
+        assert_eq!(w.status(t2 + ms(3300), None), Status::Idle);
+        // Claude's timer changes only digits: still work.
+        let t3 = t2 + ms(5000);
+        w.observe(&screen(CLAUDE_WORKING, "", 0), t3);
+        w.observe(&screen(&CLAUDE_WORKING.replace("12s", "13s"), "", 0), t3 + ms(1000));
+        assert_eq!(w.status(t3 + ms(1500), None), Status::Working);
+        assert_eq!(w.status(t3 + ms(2300), None), Status::Idle);
+        // The echo of typing at the prompt is not work.
+        let t4 = t3 + ms(5000);
+        w.observe(&screen(&CLAUDE_IDLE.replace("Try \"write a test for onboarding.rs\"", "hello"), "", 0), t4 + ms(80));
+        assert_eq!(w.status(t4 + ms(200), Some(t4)), Status::Idle);
+        assert_eq!(w.status(t4 + ms(200), Some(t4 - ms(2000))), Status::Working);
     }
 }
 /// One egui pass over a pane, routing keyboard events like the board does.

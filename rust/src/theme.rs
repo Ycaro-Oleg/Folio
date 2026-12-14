@@ -57,6 +57,8 @@ pub struct Theme {
     pub sheet_ink: Color32,
     /// Terminal body background.
     pub terminal: Color32,
+    /// Agent identity: provider marks, role and pane accents, the asking status, particles.
+    pub agents: Agents,
     /// Shadow color at full strength; elevation levels scale it.
     pub shadow: Color32,
     /// Modal veil over the board.
@@ -99,6 +101,7 @@ pub const LIGHT: Theme = Theme {
     sheet: Color32::from_rgb(255, 251, 236),
     sheet_ink: Color32::from_rgb(51, 51, 39),
     terminal: Color32::from_rgb(32, 34, 32),
+    agents: AGENTS_LIGHT,
     shadow: Color32::from_rgba_premultiplied(22, 17, 6, 72),
     veil: Color32::from_rgba_premultiplied(24, 20, 10, 92),
 };
@@ -140,8 +143,78 @@ pub const NIGHT: Theme = Theme {
     sheet: Color32::from_rgb(58, 54, 48),
     sheet_ink: Color32::from_rgb(237, 231, 215),
     terminal: Color32::from_rgb(24, 25, 23),
+    agents: AGENTS_NIGHT,
     shadow: Color32::from_rgba_premultiplied(0, 0, 0, 150),
     veil: Color32::from_rgba_premultiplied(8, 7, 5, 128),
+};
+
+/// Agent identity colors, part of each [`Theme`] as `t().agents`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Agents {
+    /// Brand-neutral provider marks: Claude clay, Codex graphite, Gemini blue, shell olive.
+    pub provider: [Color32; 4],
+    /// Glyph on a provider mark.
+    pub provider_ink: Color32,
+    /// Role accents: Planner, Builder, Reviewer, Researcher, Custom.
+    pub role: [Color32; 5],
+    /// Terminal pane accents (header rule, picker swatches); the first is the theme accent.
+    pub pane: [Color32; 5],
+    /// Status of an agent that needs the user: a question, an approval or a choice.
+    pub ask: Color32,
+    /// Context particles travelling along links, and the review highlight.
+    pub spark: Color32,
+}
+/// Deep accents for Paper.
+pub const AGENTS_LIGHT: Agents = Agents {
+    provider: [
+        Color32::from_rgb(190, 94, 58),
+        Color32::from_rgb(46, 50, 56),
+        Color32::from_rgb(54, 104, 206),
+        Color32::from_rgb(108, 102, 81),
+    ],
+    provider_ink: Color32::from_rgb(255, 251, 236),
+    role: [
+        Color32::from_rgb(64, 92, 170),
+        Color32::from_rgb(29, 104, 74),
+        Color32::from_rgb(132, 66, 140),
+        Color32::from_rgb(150, 98, 18),
+        Color32::from_rgb(82, 90, 96),
+    ],
+    pane: [
+        Color32::from_rgb(29, 94, 73),
+        Color32::from_rgb(63, 108, 185),
+        Color32::from_rgb(147, 85, 169),
+        Color32::from_rgb(194, 94, 49),
+        Color32::from_rgb(74, 80, 83),
+    ],
+    ask: Color32::from_rgb(184, 82, 28),
+    spark: Color32::from_rgb(222, 150, 38),
+};
+/// The same accents lifted for Night paper.
+pub const AGENTS_NIGHT: Agents = Agents {
+    provider: [
+        Color32::from_rgb(226, 138, 102),
+        Color32::from_rgb(206, 210, 216),
+        Color32::from_rgb(128, 166, 240),
+        Color32::from_rgb(171, 163, 143),
+    ],
+    provider_ink: Color32::from_rgb(28, 27, 24),
+    role: [
+        Color32::from_rgb(140, 172, 238),
+        Color32::from_rgb(118, 200, 150),
+        Color32::from_rgb(206, 150, 216),
+        Color32::from_rgb(232, 182, 96),
+        Color32::from_rgb(172, 178, 184),
+    ],
+    pane: [
+        Color32::from_rgb(112, 192, 154),
+        Color32::from_rgb(132, 166, 230),
+        Color32::from_rgb(196, 146, 214),
+        Color32::from_rgb(230, 146, 104),
+        Color32::from_rgb(160, 166, 170),
+    ],
+    ask: Color32::from_rgb(240, 152, 98),
+    spark: Color32::from_rgb(236, 176, 74),
 };
 
 // Legacy aliases of the Paper palette. New code should read `t()` instead.
@@ -149,8 +222,11 @@ pub const NIGHT: Theme = Theme {
 pub(crate) const PAPER: Color32 = LIGHT.paper;
 #[cfg(test)]
 pub(crate) const CARD: Color32 = LIGHT.surface;
+#[allow(dead_code)]
 pub(crate) const INK: Color32 = LIGHT.ink;
+#[allow(dead_code)]
 pub(crate) const SOFT: Color32 = LIGHT.muted;
+#[allow(dead_code)]
 pub(crate) const GREEN: Color32 = LIGHT.accent;
 
 /// Spacing scale.
@@ -740,10 +816,13 @@ pub(crate) fn apply_visuals(ctx: &Context) {
 ///
 /// Migrated to `t()` (no longer need the remap): theme, chrome, palette, help, settings,
 /// welcome, toast, minimap, dialogs, library (sidebar, rows, menus, search, trash, canvas
-/// items, drag ghost) and export (always Paper, by design). Still painting legacy Paper
-/// colors (`CARD`, `INK`… or Paper rgb literals), so still remapped: canvas, tools (style
-/// panel), shapes, ink, agent, context, crew, flow, workspace and terminal. When those
-/// migrate, this table and `remap_legacy` can go.
+/// items, drag ghost), export (always Paper, by design) and the agent modules: terminal
+/// (its screen sits on `t().terminal`, dark in both themes), crew, relay, flow, agent,
+/// context and workspace (identity colors in `t().agents`). No module outside theme.rs
+/// reads the legacy aliases any more. Still listed as remapped, pending a check by their
+/// owners: canvas, tools (style panel), shapes and ink. Night captures of the board, ink,
+/// tools, connect, dialogs, picker and agents render identically with this pass switched
+/// off, so once those four are confirmed this table and `remap_legacy` can go.
 fn legacy_pairs() -> &'static [(Color32, Color32)] {
     static PAIRS: OnceLock<Vec<(Color32, Color32)>> = OnceLock::new();
     PAIRS.get_or_init(|| {
@@ -917,5 +996,18 @@ mod tests {
         assert_eq!(split_keys("Ctrl+Shift+P"), vec!["Ctrl", "Shift", "P"]);
         assert_eq!(split_keys("+"), vec!["+"]);
         assert!(split_keys("").is_empty());
+    }
+    #[test]
+    fn agent_identity_reads_in_both_themes() {
+        for th in [LIGHT, NIGHT] {
+            let a = th.agents;
+            for (i, c) in a.role.iter().chain([&a.ask]).enumerate() {
+                assert!(contrast(*c, th.raised) >= 3., "role/ask {i} on raised, dark={}", th.dark);
+            }
+            for (i, c) in a.provider.iter().enumerate() {
+                assert!(contrast(a.provider_ink, *c) >= 3., "provider {i} mark, dark={}", th.dark);
+            }
+            assert_eq!(a.pane[0], th.accent, "the first pane accent is the theme accent");
+        }
     }
 }

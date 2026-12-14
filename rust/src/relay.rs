@@ -37,6 +37,11 @@ const READ_COALESCE: f64 = 60.;
 pub fn edit_id() -> Id {
     Id::new("relay-edit")
 }
+/// Whether the approval editor had keyboard focus at the end of the last frame. egui drops
+/// focus as soon as Escape is pressed, so the Escape layer asks this instead.
+pub fn editing_focused(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(edit_id().with("focused"))).unwrap_or(false)
+}
 
 /// One side of a message as the card shows it, captured when the message is queued.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +109,8 @@ pub struct Message {
     /// The user chose Send now while the destination did not look ready.
     pub forced: bool,
     pub edited: bool,
+    /// The destination session the paste went into: Enter goes to that session only.
+    pub session: u64,
 }
 
 /// Auto-approval for one direction of a link, for this session.
@@ -293,6 +300,7 @@ impl Relay {
             paused,
             forced: false,
             edited: false,
+            session: 0,
         });
         self.trim();
         Ok(self.serial)
@@ -336,6 +344,18 @@ impl Relay {
             m.state = State::Failed(why.into());
         }
         self.trim();
+    }
+    /// Records which destination session received the paste.
+    pub fn typed_into(&mut self, id: u64, session: u64) {
+        if let Some(m) = self.get(id) {
+            m.session = session;
+        }
+    }
+    /// The Enter that completes a delivery could not be sent.
+    pub fn not_entered(&mut self, id: u64, why: impl Into<String>) {
+        if let Some(m) = self.get(id).filter(|m| m.state == State::Delivered) {
+            m.state = State::Failed(why.into());
+        }
     }
     /// Fails open messages that `keep` rejects (closed terminals, removed links).
     pub fn revoke(&mut self, keep: impl Fn(&Message) -> Option<&'static str>) {
@@ -410,13 +430,14 @@ impl Relay {
 fn auto_switch(ui: &mut Ui, r: Rect, on: bool, id: Id, s: f32, label: &str) -> Response {
     let th = t();
     let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    ux::stop(ui, &res);
     let k = motion::fade(ui.ctx(), id.with("k"), on, 0.16);
     let hover = motion::fade(ui.ctx(), id.with("h"), res.hovered(), 0.1);
     let p = ui.painter();
     let track = Rect::from_min_size(r.left_center() - vec2(0., 8.5 * s), vec2(30. * s, 17. * s));
     p.rect_filled(track, 8.5 * s, mix(mix(th.line, th.faint, hover * 0.5), th.accent, k));
     let knob = pos2(track.left() + 8.5 * s + 13. * s * k, track.center().y);
-    p.circle_filled(knob, 6.5 * s, if th.dark { th.ink } else { Color32::WHITE });
+    p.circle_filled(knob, 6.5 * s, if th.dark { th.ink } else { th.raised });
     if res.has_focus() {
         focus_ring(p, track, (8.5 * s) as u8, th.accent);
     }
@@ -481,15 +502,28 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
         return;
     }
     if body.width() < 250. * s || body.height() < full + 20. * s {
-        // Too small for the card: a notice that zooming in reveals the decision.
+        // Too small for the card: a notice that zooms the board to the pane to decide.
         let text = if pending { "Message needs approval" } else { "Message on its way" };
         let tint = if pending { th.warning } else { th.accent };
         let w = measure(&ctx, text, 11.5 * s, true) + 34. * s;
         let pill = Rect::from_center_size(pos2(body.center().x, body.bottom() - 22. * s), vec2(w, 24. * s));
+        let id = Id::new(("relay-notice", to));
+        let res = ui
+            .interact(pill.intersect(clip), id, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        ux::stop(ui, &res);
+        let hover = motion::fade(&ctx, id.with("h"), res.hovered(), 0.11);
         let p = p.with_clip_rect(clip);
-        p.rect(pill, 12. * s, th.raised, Stroke::new(1.5 * s, tint), StrokeKind::Inside);
+        p.rect(pill, 12. * s, mix(th.raised, th.hover, hover), Stroke::new(1.5 * s, tint), StrokeKind::Inside);
+        if res.has_focus() {
+            focus_ring(&p, pill, (12. * s) as u8, th.accent);
+        }
         icon(&p, pill.left_center() + vec2(14. * s, 0.), if pending { "mail" } else { "send-horizontal" }, 12. * s, tint);
         label(&p, pill.left_center() + vec2(25. * s, 0.), Align2::LEFT_CENTER, text, 11.5 * s, th.ink, true);
+        let tip = if pending { "Zoom to this pane to read and approve the message" } else { "Zoom to this pane to follow the delivery" };
+        if res.on_hover_ui(|ui| tip_ui(ui, tip, "", "Enter")).clicked() {
+            crew.zoom = Some(to);
+        }
         return;
     }
     // The card slides up out of the bottom edge of the pane.
@@ -504,7 +538,7 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
         ui.interact(rect, Id::new(("relay-card-bg", to)), Sense::click_and_drag());
         let p = ui.painter().clone();
         // A scrim fades the screen out above the card, so no half-covered line peeks out.
-        let dark = crate::terminal::DARK;
+        let dark = th.terminal;
         let band = 22. * s * a;
         let under = Rect::from_min_max(pos2(body.left() + 1., rect.top() + 8. * s), body.right_bottom() - vec2(1., 1.));
         if under.is_positive() {
@@ -579,6 +613,8 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
                     .font(font(13. * s, false))
                     .text_color(th.ink),
             );
+            let focused = res.has_focus();
+            ctx.data_mut(|d| d.insert_temp(edit_id().with("focused"), focused));
             if !res.has_focus() && ctx.data(|d| d.get_temp::<u64>(edit_id())) != Some(m.id) {
                 // Focus the draft once when editing starts.
                 res.request_focus();
@@ -726,7 +762,7 @@ fn held(ui: &mut Ui, p: &Painter, rect: Rect, s: f32, crew: &mut Crew, m: &Messa
     } else {
         match status {
             Some(Status::Working) => format!("Sends when {} is done", m.to.name),
-            Some(Status::Waiting) => format!("Sends after you answer {}", m.to.name),
+            Some(Status::NeedsInput) => format!("Sends after you answer {}", m.to.name),
             Some(Status::Starting) => format!("Sends when {} has started", m.to.name),
             _ => format!("Sends when {} is ready", m.to.name),
         }
@@ -978,8 +1014,9 @@ impl App {
     }
     /// Types approved messages into their destinations and records deliveries.
     pub fn relay_tick(&mut self, ctx: &Context) {
-        // Capture modes show messages but never type into a live session.
-        if !self.crew.relay.in_flight() || !self.shot.is_empty() {
+        // Capture modes show messages but never type into a live session, and nothing is
+        // typed while Folio is closing.
+        if !self.crew.relay.in_flight() || !self.shot.is_empty() || self.crew.quitting.is_some() {
             return;
         }
         let now = ctx.input(|i| i.time);
@@ -1003,21 +1040,28 @@ impl App {
             match step {
                 Step::Paste(id) => {
                     let Some(m) = self.crew.relay.find(id).cloned() else { continue };
+                    // Only the destination pane's own live session: never another pane.
                     let sent = self
                         .terms
                         .get(&m.to.id)
-                        .ok_or_else(|| "closed".to_string())
-                        .and_then(|t| t.paste(&compose(&m, t.bracketed())));
-                    if let Err(e) = sent {
-                        self.crew.relay.fail(id, e);
+                        .filter(|t| !t.ended)
+                        .ok_or_else(|| format!("{} closed before the message was sent", m.to.name))
+                        .and_then(|t| t.paste(&compose(&m, t.bracketed())).map(|()| t.serial));
+                    match sent {
+                        Ok(session) => self.crew.relay.typed_into(id, session),
+                        Err(e) => self.crew.relay.fail(id, e),
                     }
                 }
                 Step::Enter(id) => {
                     let Some(m) = self.crew.relay.find(id).cloned() else { continue };
-                    match self.terms.get(&m.to.id).map(|t| t.send(b"\r")) {
-                        Some(Ok(())) => self.delivered(&m, now),
-                        Some(Err(e)) => self.crew.relay.fail(id, e),
-                        None => self.crew.relay.fail(id, "closed"),
+                    // Enter goes to the session that received the paste; a restarted or
+                    // closed pane gets nothing.
+                    match self.terms.get(&m.to.id).filter(|t| t.serial == m.session && !t.ended) {
+                        Some(t) => match t.send(b"\r") {
+                            Ok(()) => self.delivered(&m, now),
+                            Err(e) => self.crew.relay.not_entered(id, e),
+                        },
+                        None => self.crew.relay.not_entered(id, format!("{} restarted or closed before Enter", m.to.name)),
                     }
                 }
             }
@@ -1138,7 +1182,7 @@ mod tests {
         assert!(m.edited && m.text == "Implement step 1 only" && m.state == State::Approved);
         assert!(r.approve(id).is_err(), "decided once");
         // Held while the destination works or asks the user a question.
-        for status in [Status::Working, Status::Waiting, Status::Starting] {
+        for status in [Status::Working, Status::NeedsInput, Status::Starting] {
             assert!(r.tick(23., |_| Probe { alive: true, status, quiet: 0. }).is_empty());
         }
         assert_eq!(r.tick(24., |_| idle()), vec![Step::Paste(id)]);
@@ -1322,5 +1366,119 @@ mod tests {
         for t in app.terms.values_mut() {
             t.kill();
         }
+    }
+    #[test]
+    fn closing_restarting_or_quitting_never_types_into_another_pane() {
+        // PowerShell sessions stand in for the agents. A message caught mid-delivery must
+        // never reach a different pane or a new session in the same pane.
+        let ctx = Context::default();
+        let mut app = crate::test_app(&ctx);
+        app.data.items.clear();
+        app.data.links.clear();
+        let folder = app.data.folder.clone();
+        let shell = || Terminal::open(3, Path::new(&folder), ctx.clone(), false, "").unwrap();
+        for (id, kind, x) in [(20, 0, 0.), (21, 1, 600.), (22, 2, 1200.)] {
+            app.terms.insert(id, shell());
+            app.data.items.push(Item::new(id, kind, x, 0., folder.clone()));
+        }
+        app.data.links.extend([(20, 21), (20, 22)]);
+        let start = std::time::Instant::now();
+        let mut frame = |app: &mut App| {
+            let input = RawInput { time: Some(start.elapsed().as_secs_f64()), ..Default::default() };
+            let _ = ctx.run(input, |ctx| app.service(ctx));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        };
+        let settle = |app: &mut App, frame: &mut dyn FnMut(&mut App)| {
+            let t0 = std::time::Instant::now();
+            while [20, 21, 22].iter().any(|id| app.terms.get_mut(id).is_some_and(|t| t.status() != Status::Idle)) {
+                assert!(t0.elapsed().as_secs() < 30, "PowerShell did not settle");
+                frame(app);
+            }
+        };
+        let typed = |app: &mut App, frame: &mut dyn FnMut(&mut App), id: u64| {
+            let t0 = std::time::Instant::now();
+            while !matches!(app.crew.relay.find(id).unwrap().state, State::Typed(_)) {
+                assert!(t0.elapsed().as_secs() < 15, "{:?}", app.crew.relay.find(id).unwrap().state);
+                frame(app);
+            }
+        };
+        let nowhere = |app: &App, marker: &str| {
+            for (id, t) in &app.terms {
+                assert!(!t.contains(marker), "{marker} reached pane {id}");
+            }
+        };
+        settle(&mut app, &mut frame);
+        // 1. The receiver closes between the paste and Enter.
+        let a = app.crew.relay.submit(app.peer(20), app.peer(21), (20, 21), "CLOSEDMARK one", 100.).unwrap();
+        app.crew.relay.approve(a).unwrap();
+        typed(&mut app, &mut frame, a);
+        app.terms.remove(&21);
+        app.data.items.retain(|o| o.id != 21);
+        app.data.links.retain(|l| l.0 != 21 && l.1 != 21);
+        for _ in 0..40 {
+            frame(&mut app);
+        }
+        assert!(matches!(app.crew.relay.find(a).unwrap().state, State::Failed(_)), "{:?}", app.crew.relay.find(a).unwrap().state);
+        nowhere(&app, "CLOSEDMARK");
+        // 2. The receiver restarts between the paste and Enter: the new session gets nothing.
+        let b = app.crew.relay.submit(app.peer(20), app.peer(22), (20, 22), "RESTARTMARK two", 200.).unwrap();
+        app.crew.relay.approve(b).unwrap();
+        typed(&mut app, &mut frame, b);
+        let old = app.terms.insert(22, shell()).unwrap();
+        drop(old);
+        for _ in 0..40 {
+            frame(&mut app);
+        }
+        assert!(
+            matches!(&app.crew.relay.find(b).unwrap().state, State::Failed(why) if why.contains("restarted")),
+            "{:?}",
+            app.crew.relay.find(b).unwrap().state
+        );
+        nowhere(&app, "RESTARTMARK");
+        // 3. Quitting with one message pending and one approved: both are dropped untyped.
+        settle(&mut app, &mut frame);
+        let c = app.crew.relay.submit(app.peer(20), app.peer(22), (20, 22), "QUITMARK pending", 300.).unwrap();
+        let d = app.crew.relay.submit(app.peer(20), app.peer(22), (20, 22), "QUITMARK approved", 400.).unwrap();
+        app.crew.relay.approve(d).unwrap();
+        app.end_sessions(start.elapsed().as_secs_f64());
+        for _ in 0..30 {
+            frame(&mut app);
+        }
+        for id in [c, d] {
+            assert!(matches!(app.crew.relay.find(id).unwrap().state, State::Failed(_)), "{id}");
+        }
+        nowhere(&app, "QUITMARK");
+        for t in app.terms.values_mut() {
+            t.kill();
+        }
+    }
+    #[test]
+    fn escape_in_the_approval_editor_cancels_the_edit_only() {
+        let ctx = Context::default();
+        let mut app = crate::test_app(&ctx);
+        app.data.items.clear();
+        app.data.links.clear();
+        app.data.library.hidden = true;
+        let folder = app.data.folder.clone();
+        app.data.items.push(Item::new(40, 0, -900., 0., folder.clone()));
+        app.data.items.push(Item::new(41, 1, 300., 160., folder.clone()));
+        app.data.links.push((40, 41));
+        app.ed.selected = vec![41];
+        let r = rr(0., 0., 1220., 770.);
+        let id = app.crew.relay.submit(app.peer(40), app.peer(41), (40, 41), "Ship the login form", 1.).unwrap();
+        app.crew.relay.draft = Some((id, "Ship the login form today".into()));
+        for _ in 0..4 {
+            crate::test_frame(&ctx, &mut app, r, vec![]);
+            (app.pan, app.z) = (Vec2::ZERO, 1.);
+        }
+        assert!(ctx.memory(|m| m.has_focus(edit_id())), "the editor takes focus when editing starts");
+        let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        crate::test_frame(&ctx, &mut app, r, vec![esc]);
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        assert!(app.crew.relay.draft.is_none(), "Escape cancels the edit");
+        let m = app.crew.relay.find(id).unwrap();
+        assert_eq!((m.state.clone(), m.text.as_str()), (State::Pending, "Ship the login form"), "the card stays, unedited");
+        assert_eq!(app.ed.selected, vec![41], "the board keeps its selection");
+        assert!(app.dialog.is_none());
     }
 }

@@ -60,11 +60,7 @@ const HOP: f32 = 0.26;
 const GLOW: f32 = 0.45;
 /// Context particles: a warm amber that reads on Paper and Night paper alike.
 fn spark() -> Color32 {
-    if t().dark {
-        Color32::from_rgb(236, 176, 74)
-    } else {
-        Color32::from_rgb(222, 150, 38)
-    }
+    t().agents.spark
 }
 impl Flow {
     fn length(&self) -> f32 {
