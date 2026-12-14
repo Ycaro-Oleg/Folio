@@ -756,7 +756,7 @@ impl App {
                     }
                 }
                 self.focus = None;
-                self.ed.editing = None;
+                self.end_edit();
             }
             if bg.clicked() {
                 match selection::hit(&self.data.items, world(pointer), PICK / z) {
@@ -1255,7 +1255,7 @@ impl App {
             if s.drag_started_by(PointerButton::Primary) {
                 let from = world(press);
                 self.focus = None;
-                self.ed.editing = None;
+                self.end_edit();
                 match tool {
                     PEN => {
                         let sheet = selection::hit(&self.data.items, from, 0.)

@@ -46,7 +46,7 @@ pub(crate) enum Dock {
 }
 /// Dock buttons, left to right.
 pub(crate) const DOCK: [(&str, &str, Dock); 10] = [
-    ("mouse-pointer-2", "Select · V", Dock::Tool(SELECT)),
+    ("mouse-pointer-2", "Select · V · Ctrl+' grid snap", Dock::Tool(SELECT)),
     ("hand", "Hand · H, or hold Space", Dock::Tool(HAND)),
     ("pencil", "Pen and highlighter · P", Dock::Tool(PEN)),
     ("eraser", "Eraser · E", Dock::Tool(ERASER)),
@@ -62,12 +62,12 @@ const CLIP: &str = "folio-board:";
 pub(crate) const PANEL_W: f32 = 200.;
 
 impl App {
-    /// Icon, tooltip and active state of each dock button.
     /// Spacing of dock buttons: 44 px, tightening in narrow windows so the dock fits.
     pub(crate) fn dock_step(&self, r: Rect) -> f32 {
         let room = self.viewport(r).width() - 24. - 128.;
         (room / DOCK.len() as f32).clamp(34., 44.)
     }
+    /// Icon, tooltip and active state of each dock button.
     pub(crate) fn dock_items(&self) -> Vec<(&'static str, &'static str, bool)> {
         DOCK.iter()
             .map(|&(ic, tip, act)| match act {
@@ -103,7 +103,7 @@ impl App {
     pub(crate) fn set_tool(&mut self, t: usize) {
         self.tool = t;
         self.ed.gesture = Gesture::Idle;
-        self.ed.editing = None;
+        self.end_edit();
         if let Some(k) = shape_kind(t) {
             self.ed.shape = k;
         }
@@ -457,6 +457,7 @@ impl App {
             sel.extend(rest);
             sel
         };
+        self.dirty = true;
     }
     /// Camera that frames board rect `b` in the viewport.
     pub(crate) fn framing(&self, r: Rect, b: Rect, max: f32) -> (Vec2, f32) {

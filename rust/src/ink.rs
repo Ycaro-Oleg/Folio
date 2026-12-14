@@ -88,6 +88,10 @@ fn sparse(pts: &[Pos2], pen: Pen) -> bool {
     if pts.len() < 2 {
         return false;
     }
+    // A rectangle from the bridge is five points; a hand stroke that short is a dot or a flick.
+    if pts.len() <= 5 {
+        return true;
+    }
     let mut seg: Vec<f32> = pts.windows(2).map(|w| w[0].distance(w[1])).collect();
     seg.sort_by(f32::total_cmp);
     seg[seg.len() / 2] > (9. + radius(pen) * 5.) * 2.5

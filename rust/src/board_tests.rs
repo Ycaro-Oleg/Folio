@@ -8,6 +8,8 @@ struct Rig {
     ctx: Context,
     app: App,
     r: Rect,
+    /// Modifier keys held during the next frames.
+    mods: Modifiers,
 }
 impl Rig {
     fn new() -> Self {
@@ -55,6 +57,7 @@ impl Rig {
             ctx,
             app,
             r: rr(0., 0., 1220., 770.),
+            mods: Modifiers::NONE,
         }
     }
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
@@ -62,6 +65,7 @@ impl Rig {
         self.ctx.run(
             RawInput {
                 screen_rect: Some(r),
+                modifiers: self.mods,
                 events,
                 ..Default::default()
             },
@@ -262,4 +266,74 @@ fn copy_paste_duplicate_delete_erase_text() {
     assert_eq!(t.item(id).body, "Hello");
     assert!(t.item(id).w > 40.);
     assert!(matches!(t.app.ed.gesture, Gesture::Idle));
+}
+
+#[test]
+fn handles_endpoints_and_camera() {
+    let mut t = Rig::new();
+    t.idle(2);
+    // Resize a rectangle from its bottom-right handle.
+    t.key(Key::R, Modifiers::NONE);
+    t.drag(&[t.at(0., 0.), t.at(60., 40.), t.at(120., 80.)]);
+    let rect = t.app.ed.selected[0];
+    let se = t.at(124., 84.);
+    t.drag(&[se, se + vec2(20., 10.), se + vec2(40., 20.)]);
+    assert_eq!(t.item(rect).rect(), rr(0., 0., 160., 100.));
+    // Shift keeps the proportions of the original box.
+    let se = t.at(164., 104.);
+    t.mods = Modifiers::SHIFT;
+    t.drag(&[se, se + vec2(40., 5.), se + vec2(80., 10.)]);
+    t.mods = Modifiers::NONE;
+    let r = t.item(rect).rect();
+    assert!((r.width() / r.height() - 1.6).abs() < 0.01, "{r:?}");
+    t.key(Key::Z, CMD);
+    assert_eq!(t.item(rect).rect(), rr(0., 0., 160., 100.));
+
+    // Drag an arrow's end point.
+    t.key(Key::A, Modifiers::NONE);
+    t.drag(&[t.at(0., 200.), t.at(100., 200.), t.at(200., 200.)]);
+    let arrow = t.app.ed.selected[0];
+    assert_eq!(t.item(arrow).ends(), [pos2(0., 200.), pos2(200., 200.)]);
+    t.drag(&[t.at(200., 200.), t.at(200., 250.), t.at(200., 300.)]);
+    assert_eq!(t.item(arrow).ends(), [pos2(0., 200.), pos2(200., 300.)]);
+
+    // Hold Space and drag to pan; the board does not change.
+    let before = t.app.data.items.clone();
+    let space = |pressed| Event::Key {
+        key: Key::Space,
+        physical_key: Some(Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    t.frame(vec![space(true)]);
+    let from = t.at(-200., 150.);
+    t.press(&[from, from + vec2(30., 15.), from + vec2(60., 30.)]);
+    t.release(from + vec2(60., 30.));
+    t.frame(vec![space(false)]);
+    assert_eq!(t.app.pan, vec2(60., 30.));
+    assert_eq!(t.app.data.items, before);
+
+    // The wheel zooms around the cursor.
+    let cursor = t.at(100., 50.);
+    t.frame(vec![Event::PointerMoved(cursor)]);
+    for _ in 0..3 {
+        t.frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., 60.),
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    t.idle(30);
+    assert!(t.app.z > 1.1, "zoomed in: {}", t.app.z);
+    let center = t.r.center() - vec2(0., 14.);
+    let under = (cursor - center - t.app.pan) / t.app.z;
+    assert!((under - vec2(100., 50.)).length() < 0.5, "{under:?}");
+
+    // Shift+1 glides to fit everything.
+    t.key(Key::Num1, Modifiers::SHIFT);
+    t.idle(20);
+    let b = t.app.data.items.iter().fold(Rect::NOTHING, |b, o| b.union(o.rect()));
+    let (pan, z) = t.app.framing(t.r, b, 1.1);
+    assert!((t.app.z - z).abs() < 1e-3 && (t.app.pan - pan).length() < 0.5);
 }
