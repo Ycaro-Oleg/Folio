@@ -18,15 +18,20 @@ impl App {
         let th = t();
         let view = self.viewport(r);
         let dock = self.dock_rect(r);
-        let area = Rect::from_min_max(pos2(view.left(), TOPBAR), pos2(view.right(), dock.top()));
+        // Below the zoom pill and above the dock; short windows drop the illustration.
+        let area = Rect::from_min_max(pos2(view.left(), TOPBAR + 58.), pos2(view.right(), dock.top() - 10.));
         let w = (area.width() - 40.).min(500.);
-        let h = 424.;
+        let art_h = if area.height() >= 440. { 102. } else { 0. };
+        let h = 322. + art_h;
         let card = Rect::from_center_size(area.center() + vec2(0., (1. - k) * 12.), vec2(w, h));
         let mut p = ui.painter().clone();
         p.multiply_opacity(k);
         elevated(&p, card, 20, th.raised, th.line_soft, 2);
         // Illustration: a sketch and an image link into an agent terminal.
-        let art = Rect::from_min_max(card.min + vec2(10., 10.), pos2(card.right() - 10., card.top() + 112.));
+        let art = Rect::from_min_max(card.min + vec2(10., 10.), pos2(card.right() - 10., card.top() + 10. + art_h));
+        let art_p = if art_h > 0. { p.clone() } else { p.with_clip_rect(Rect::NOTHING) };
+        let p_main = p.clone();
+        let p = art_p;
         p.rect_filled(art, 14, th.sunken);
         let reduced = motion::reduced_motion(ctx);
         let draw = if reduced {
@@ -92,8 +97,9 @@ impl App {
                 p.line_segment([b, b - dir * 8. + dir.rot90() * n * 5.], (2., th.accent));
             }
         }
+        let p = p_main;
         // Headline.
-        let ty = art.bottom() + 30.;
+        let ty = art.bottom() + if art_h > 0. { 30. } else { 26. };
         label(&p, pos2(card.center().x, ty), Align2::CENTER_CENTER, "Start your board", 19., th.ink, true);
         label(
             &p,

@@ -65,7 +65,9 @@ impl App {
             return;
         }
         let world = bounds.union(seen).expand(80.);
-        let map = MiniMap::new(world, vec2(184., 118.), vec2(96., 64.));
+        // Smaller on narrow windows so it never crowds the board.
+        let max = if view.width() < 760. { vec2(140., 92.) } else { vec2(184., 118.) };
+        let map = MiniMap::new(world, max, vec2(84., 56.));
         let size = map.inner.size() + vec2(16., 16.);
         let dock = self.dock_rect(r);
         let mut frame = Rect::from_min_size(view.right_bottom() - size - vec2(16., 16.), size);
