@@ -21,6 +21,7 @@ pub(crate) fn field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Res
             .text_color(th.ink)
             .hint_text(RichText::new(hint).color(th.faint)),
     );
+    ux::text_stop(ui, &res);
     let focus = res.has_focus();
     let hover = motion::fade(ui.ctx(), hover_id, res.hovered(), 0.1);
     let k = motion::fade(ui.ctx(), hover_id.with("f"), focus, 0.12);
@@ -42,6 +43,8 @@ pub(crate) fn field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Res
 
 impl App {
     pub(crate) fn modal(&mut self, ctx: &Context, r: Rect, d: Dialog, time: f64) {
+        // Tab stays inside the dialog (see ux.rs focus zones).
+        ux::zone(ctx, ux::Zone::Dialog);
         if d == Dialog::Add {
             self.setup_modal(ctx, r);
             return;

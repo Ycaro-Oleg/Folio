@@ -158,8 +158,9 @@ impl Toasts {
             .map(|t| (t.life - t.shown).max(0.))
             .reduce(f64::min)
     }
-    /// Paints the stack so its bottom edge sits at `anchor` (centered horizontally).
-    pub fn show(&mut self, ctx: &Context, anchor: Pos2) {
+    /// Paints the stack so its bottom edge sits at `anchor`, centered horizontally but kept
+    /// inside `lane` (so it never covers the minimap).
+    pub fn show(&mut self, ctx: &Context, anchor: Pos2, lane: Rect) {
         let now = ctx.input(|i| i.time);
         self.tick(now, self.hovered);
         if self.list.is_empty() {
@@ -173,11 +174,19 @@ impl Toasts {
         let mut dismiss = None;
         let mut y = anchor.y;
         let mut busy = false;
-        for toast in self.list.iter().rev() {
-            let wrap = 340.;
+        let wrap = 340.;
+        let natural = |toast: &Toast| {
             let galley = ctx.fonts(|f| f.layout(toast.text.clone(), font(13.5, false), th.ink, wrap));
             let extra = if toast.count > 1 { 30. } else { 0. };
-            let w = (galley.size().x + 44. + 40. + extra).clamp(250., 470.);
+            ((galley.size().x + 44. + 40. + extra).clamp(250., 470.), galley)
+        };
+        // One width for the whole stack, so the cards line up; it glides as toasts come and go.
+        let widest = self.list.iter().filter(|t| t.leaving.is_none()).map(|t| natural(t).0).fold(250., f32::max);
+        let w = motion::glide(ctx, Id::new("toast-stack-w"), widest, 0.18);
+        let cx = if lane.width() >= w { anchor.x.clamp(lane.left() + w / 2., lane.right() - w / 2.) } else { lane.center().x };
+        let anchor = pos2(cx, anchor.y);
+        for toast in self.list.iter().rev() {
+            let (_, galley) = natural(toast);
             let h = (galley.size().y + 24.).max(46.);
             let age = now - toast.born.unwrap_or(now);
             let enter = if reduced { 1. } else { motion::ease_out_cubic((age / ENTER) as f32) };

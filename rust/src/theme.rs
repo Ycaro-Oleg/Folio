@@ -42,6 +42,8 @@ pub struct Theme {
     pub accent_soft: Color32,
     pub danger: Color32,
     pub danger_soft: Color32,
+    /// Text and icons drawn on `danger` (destructive buttons).
+    pub danger_ink: Color32,
     pub warning: Color32,
     pub warning_soft: Color32,
     pub success: Color32,
@@ -73,7 +75,8 @@ pub const LIGHT: Theme = Theme {
     sunken: Color32::from_rgb(244, 237, 215),
     ink: Color32::from_rgb(51, 51, 39),
     muted: Color32::from_rgb(108, 102, 81),
-    faint: Color32::from_rgb(152, 145, 120),
+    // At least 3:1 on every surface (WCAG non-text contrast); text that informs uses `muted`.
+    faint: Color32::from_rgb(136, 129, 104),
     line: Color32::from_rgb(211, 199, 162),
     line_soft: Color32::from_rgb(229, 220, 191),
     hover: Color32::from_rgb(238, 230, 202),
@@ -85,6 +88,7 @@ pub const LIGHT: Theme = Theme {
     accent_soft: Color32::from_rgb(224, 233, 208),
     danger: Color32::from_rgb(176, 58, 40),
     danger_soft: Color32::from_rgb(247, 224, 210),
+    danger_ink: Color32::from_rgb(255, 251, 236),
     warning: Color32::from_rgb(168, 112, 18),
     warning_soft: Color32::from_rgb(248, 233, 192),
     success: Color32::from_rgb(38, 120, 76),
@@ -111,7 +115,7 @@ pub const NIGHT: Theme = Theme {
     sunken: Color32::from_rgb(31, 29, 26),
     ink: Color32::from_rgb(237, 231, 215),
     muted: Color32::from_rgb(171, 163, 143),
-    faint: Color32::from_rgb(124, 118, 103),
+    faint: Color32::from_rgb(138, 132, 116),
     line: Color32::from_rgb(76, 71, 63),
     line_soft: Color32::from_rgb(60, 57, 51),
     hover: Color32::from_rgb(58, 55, 49),
@@ -123,6 +127,8 @@ pub const NIGHT: Theme = Theme {
     accent_soft: Color32::from_rgb(43, 62, 52),
     danger: Color32::from_rgb(234, 124, 102),
     danger_soft: Color32::from_rgb(74, 45, 38),
+    // White on the lifted coral reads at 2.8:1; warm charcoal reads at 6.2:1.
+    danger_ink: Color32::from_rgb(36, 24, 20),
     warning: Color32::from_rgb(230, 182, 94),
     warning_soft: Color32::from_rgb(70, 57, 33),
     success: Color32::from_rgb(124, 200, 146),
@@ -282,14 +288,36 @@ pub(crate) fn elevated(p: &Painter, r: Rect, rad: u8, fill: Color32, edge: Color
 pub(crate) fn surface(p: &Painter, r: Rect, rad: u8, c: Color32, edge: Color32) {
     elevated(p, r, rad, c, edge, 1)
 }
-/// Two-pixel focus ring drawn just outside `r`.
+/// Keyboard focus ring: a two-point ring in `col` just outside `r`, separated from the
+/// control by a hairline of the surface so it reads on accent fills too.
 pub(crate) fn focus_ring(p: &Painter, r: Rect, rad: u8, col: Color32) {
-    p.rect_stroke(
-        r.expand(2.5),
-        rad.saturating_add(3),
-        Stroke::new(2.0_f32, fade(col, 0.6)),
-        StrokeKind::Middle,
-    );
+    let th = t();
+    p.rect_stroke(r.expand(0.5), rad, Stroke::new(1.5_f32, th.raised), StrokeKind::Outside);
+    p.rect_stroke(r.expand(3.), rad.saturating_add(3), Stroke::new(2.0_f32, col), StrokeKind::Middle);
+}
+/// Focus ring drawn inside `r`, for rows that sit edge to edge in a list.
+pub(crate) fn focus_ring_inside(p: &Painter, r: Rect, rad: u8) {
+    p.rect_stroke(r, rad, Stroke::new(2.0_f32, t().accent), StrokeKind::Inside);
+}
+
+/// WCAG relative luminance of an opaque color.
+#[cfg(test)]
+pub(crate) fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+/// WCAG contrast ratio between two opaque colors (1 to 21). Used by the token tests.
+#[cfg(test)]
+pub(crate) fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 /// Draws one keycap, such as `Ctrl`, `K` or the `icon:arrow-up` form, and returns its rect.
@@ -471,6 +499,7 @@ impl<'a> Btn<'a> {
         let mut res = ui.interact(r, id, sense);
         if self.enabled {
             res = res.on_hover_cursor(CursorIcon::PointingHand);
+            ux::stop(ui, &res);
         }
         let ctx = ui.ctx().clone();
         let hover = motion::fade(&ctx, id.with("h"), self.enabled && res.hovered(), 0.11);
@@ -496,7 +525,7 @@ impl<'a> Btn<'a> {
             ),
             Tone::Danger => (
                 mix(mix(th.danger, mix(th.danger, Color32::WHITE, 0.12), hover), mix(th.danger, Color32::BLACK, 0.12), down),
-                Color32::WHITE,
+                th.danger_ink,
             ),
         };
         if matches!(self.tone, Tone::Primary | Tone::Danger) {
@@ -534,7 +563,12 @@ impl<'a> Btn<'a> {
         }
         if !self.tip.is_empty() && self.enabled {
             let (tip, hint, key) = (self.tip.to_owned(), self.hint.to_owned(), self.key.to_owned());
-            res = res.on_hover_ui(move |ui| tip_ui(ui, &tip, &hint, &key));
+            if res.has_focus() && !res.hovered() {
+                // Keyboard users get the same name and shortcut the pointer would.
+                res.show_tooltip_ui(|ui| tip_ui(ui, &tip, &hint, &key));
+            } else {
+                res = res.on_hover_ui(move |ui| tip_ui(ui, &tip, &hint, &key));
+            }
         }
         res
     }
@@ -571,6 +605,7 @@ pub(crate) fn segmented(ui: &mut Ui, r: Rect, items: &[(&str, &str)], selected: 
         let res = ui
             .interact(cell, Id::new((salt, i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        ux::stop(ui, &res);
         if res.clicked() && i != selected {
             out = Some(i);
         }
@@ -596,6 +631,7 @@ pub(crate) fn switch(ui: &mut Ui, r: Rect, on: bool, salt: &str) -> bool {
     let res = ui
         .interact(r, Id::new((salt, "switch")), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    ux::stop(ui, &res);
     let k = motion::fade(ui.ctx(), Id::new((salt, "switch-k")), on, 0.16);
     let track = Rect::from_center_size(r.right_center() - vec2(19., 0.), vec2(38., 22.));
     let p = ui.painter();
@@ -702,6 +738,13 @@ pub(crate) fn apply_visuals(ctx: &Context) {
 /// Paper colors that modules still painting with the legacy constants produce, paired with
 /// their Night paper counterparts. Includes the same colors as tinted by a disabled `Ui`
 /// (the board under a dialog), whose fade target is the active paper.
+///
+/// Migrated to `t()` (no longer need the remap): theme, chrome, palette, help, settings,
+/// welcome, toast, minimap, dialogs, library (sidebar, rows, menus, search, trash, canvas
+/// items, drag ghost) and export (always Paper, by design). Still painting legacy Paper
+/// colors (`CARD`, `INK`… or Paper rgb literals), so still remapped: canvas, tools (style
+/// panel), shapes, ink, agent, context, crew, flow, workspace and terminal. When those
+/// migrate, this table and `remap_legacy` can go.
 fn legacy_pairs() -> &'static [(Color32, Color32)] {
     static PAIRS: OnceLock<Vec<(Color32, Color32)>> = OnceLock::new();
     PAIRS.get_or_init(|| {
@@ -725,9 +768,6 @@ fn legacy_pairs() -> &'static [(Color32, Color32)] {
             (l.success, n.success),
             (l.info, n.info),
             (l.note, n.note),
-            // Sidebar badges for notes and terminals (library.rs).
-            (Color32::from_rgb(252, 228, 150), n.warning_soft),
-            (Color32::from_rgb(214, 230, 213), n.accent_soft),
         ];
         let tint = eframe::egui::ecolor::tint_color_towards;
         base.iter()
@@ -796,7 +836,7 @@ mod tests {
         let tokens = [
             n.paper, n.dot, n.surface, n.raised, n.sunken, n.ink, n.muted, n.faint, n.line,
             n.line_soft, n.hover, n.tint_hover, n.tint_press, n.accent, n.accent_hover, n.accent_ink,
-            n.accent_soft, n.danger, n.danger_soft, n.warning, n.warning_soft, n.success,
+            n.accent_soft, n.danger, n.danger_soft, n.danger_ink, n.warning, n.warning_soft, n.success,
             n.success_soft, n.info, n.info_soft, n.note, n.sheet, n.sheet_ink, n.terminal, n.shadow,
             n.veil,
         ];
@@ -804,6 +844,52 @@ mod tests {
             let mut again = night;
             night_color(&mut again);
             assert_eq!(again, night, "{night:?} would be remapped");
+        }
+    }
+    /// WCAG 2.1 AA over the real token pairs both themes draw: 4.5:1 for text, 3:1 for
+    /// icons, placeholders and other non-text marks (`faint`).
+    #[test]
+    fn tokens_meet_wcag_aa_in_both_themes() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.).abs() < 0.01);
+        assert!((contrast(INK, INK) - 1.).abs() < 1e-4);
+        for th in [LIGHT, NIGHT] {
+            let name = if th.dark { "Night" } else { "Paper" };
+            let check = |what: &str, fg: Color32, bg: Color32, min: f32| {
+                let c = contrast(fg, bg);
+                assert!(c >= min, "{name}: {what} {fg:?} on {bg:?} is {c:.2}:1, needs {min}:1");
+            };
+            for (bg_name, bg) in [
+                ("paper", th.paper),
+                ("surface", th.surface),
+                ("raised", th.raised),
+                ("sunken", th.sunken),
+                ("hover", th.hover),
+            ] {
+                check(&format!("ink on {bg_name}"), th.ink, bg, 7.);
+                check(&format!("muted on {bg_name}"), th.muted, bg, 4.5);
+                check(&format!("faint on {bg_name}"), th.faint, bg, 3.);
+                check(&format!("accent on {bg_name}"), th.accent, bg, 4.5);
+            }
+            for (bg_name, bg) in [("surface", th.surface), ("raised", th.raised), ("sunken", th.sunken)] {
+                check(&format!("danger on {bg_name}"), th.danger, bg, 4.5);
+            }
+            // Selected rows (palette, menus) keep their secondary text readable.
+            check("muted on accent_soft", th.muted, th.accent_soft, 4.5);
+            check("ink on accent_soft", th.ink, th.accent_soft, 7.);
+            check("ink on note", th.ink, th.note, 4.5);
+            // Labels on filled buttons, at rest and hovered.
+            check("accent_ink on accent", th.accent_ink, th.accent, 4.5);
+            check("accent_ink on accent_hover", th.accent_ink, th.accent_hover, 4.5);
+            check("danger_ink on danger", th.danger_ink, th.danger, 4.5);
+            // Status colors as icons on their soft badges.
+            for (what, fg, bg) in [
+                ("info", th.info, th.info_soft),
+                ("success", th.success, th.success_soft),
+                ("danger", th.danger, th.danger_soft),
+                ("warning", th.warning, th.warning_soft),
+            ] {
+                check(&format!("{what} icon on its badge"), fg, bg, 3.);
+            }
         }
     }
     #[test]
