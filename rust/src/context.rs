@@ -316,7 +316,7 @@ impl App {
         }
         let prompt = self.stage(b)?;
         self.terms[&b].paste(&prompt)?;
-        self.drafts.remove(&b);
+
         self.pending = Some((b, time + 0.45));
         self.dirty = true;
         self.reset();

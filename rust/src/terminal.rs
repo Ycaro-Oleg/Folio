@@ -21,6 +21,7 @@ fn command(k: usize) -> (PathBuf, Vec<PathBuf>) {
 }
 type Output = Arc<Mutex<Box<dyn Write + Send>>>;
 pub struct Terminal {
+    pub bridge: Option<crate::agent::Bridge>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     writer: Output,
@@ -55,6 +56,15 @@ impl Terminal {
         startup: &str,
     ) -> Result<Self, String> {
         let linux = crate::workspace::split(&folder.to_string_lossy());
+        let bridge = if !version && k < 3 {
+            Some(crate::agent::Bridge::new(
+                ctx.clone(),
+                linux.is_some(),
+                false,
+            )?)
+        } else {
+            None
+        };
         let (exe, mut args) = if let Some((distro, path)) = &linux {
             let mut args: Vec<PathBuf> = ["-d", distro, "--cd", path, "--exec", "/bin/bash"]
                 .into_iter()
@@ -92,11 +102,28 @@ impl Terminal {
         if !exe.exists() {
             return Err(format!("Missing {}", exe.display()));
         }
+        let gemini = bridge
+            .as_ref()
+            .and_then(|b| b.configure(k, linux.is_some(), &mut args));
+        if let (Some(path), Some(_)) = (&gemini, &linux) {
+            args.splice(
+                5..5,
+                [
+                    PathBuf::from("/usr/bin/env"),
+                    PathBuf::from(format!("GEMINI_CLI_SYSTEM_DEFAULTS_PATH={path}")),
+                ],
+            );
+        }
         let pair = native_pty_system()
             .openpty(size(24, 80))
             .map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(exe);
         cmd.args(args);
+        if let Some(path) = gemini {
+            if linux.is_none() {
+                cmd.env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", path);
+            }
+        }
         cmd.cwd(if linux.is_some() {
             Path::new(ROOT)
         } else {
@@ -164,6 +191,7 @@ impl Terminal {
             ctx.request_repaint();
         });
         Ok(Self {
+            bridge,
             master: pair.master,
             child,
             writer,

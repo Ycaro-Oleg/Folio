@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+mod agent;
+mod clipboard;
 mod context;
 mod library;
 mod terminal;
@@ -242,7 +244,7 @@ struct App {
     lib: Browser,
     data: Book,
     terms: HashMap<u64, Terminal>,
-    drafts: HashMap<u64, String>,
+    history: Option<(Vec<Item>, Vec<(u64, u64)>)>,
     focus: Option<u64>,
     chosen: usize,
     tool: usize,
@@ -369,9 +371,9 @@ impl App {
             } else {
                 ""
             };
-            let term = Terminal::open(k, Path::new(&item.folder), ctx.clone(), false, startup)?;
-            if self.dialog == Some(Dialog::Add) && k < 3 && !self.setup.draft.is_empty() {
-                self.drafts.insert(id, self.setup.draft.clone());
+            let mut term = Terminal::open(k, Path::new(&item.folder), ctx.clone(), false, startup)?;
+            if let Some(b) = term.bridge.as_mut() {
+                b.enabled = self.dialog == Some(Dialog::Add) && self.setup.canvas;
             }
             self.terms.insert(id, term);
         }
@@ -508,7 +510,7 @@ impl App {
         let mut resume = None;
         let mut raise = None;
         let mut undo = None;
-        let mut message = None;
+
         let cp = p.with_clip_rect(work);
         for o in &mut self.data.items {
             let id = o.id;
@@ -593,6 +595,34 @@ impl App {
             );
             if term {
                 let live = self.terms.get(&id).is_some_and(|t| !t.ended);
+                if live && self.tool != 2 {
+                    if let Some(bridge) = self.terms.get_mut(&id).and_then(|t| t.bridge.as_mut()) {
+                        let toggle = Rect::from_center_size(
+                            head.right_center() - vec2(53. * z, 0.),
+                            vec2(32. * z, 29. * z),
+                        );
+                        if btn(
+                            ui,
+                            toggle,
+                            "panels-top-left",
+                            "",
+                            if bridge.enabled {
+                                "Pause canvas access"
+                            } else {
+                                "Allow this agent to read and edit this board"
+                            },
+                            bridge.enabled,
+                        ) {
+                            bridge.enabled = !bridge.enabled;
+                            self.notice = if bridge.enabled {
+                                "Canvas access on · ask the agent to use Folio canvas"
+                            } else {
+                                "Canvas access paused"
+                            }
+                            .into();
+                        }
+                    }
+                }
                 let tint = workspace::TINT[o.tint.min(4)];
                 cp.line_segment(
                     [
@@ -602,7 +632,7 @@ impl App {
                     (2., tint),
                 );
                 if live && o.monitor && self.terms[&id].active() {
-                    cp.circle_filled(head.right_center() - vec2(50. * z, 0.), 4., tint);
+                    cp.circle_filled(head.right_center() - vec2(79. * z, 0.), 4., tint);
                     ctx.request_repaint_after(std::time::Duration::from_millis(320));
                 }
                 let title = if live {
@@ -703,12 +733,7 @@ impl App {
                     self.focus = None;
                 }
             } else if term {
-                let ai = o.kind < 3 && self.terms.get(&id).is_some_and(|t| !t.ended);
-                let screen = if ai {
-                    Rect::from_min_max(body.min, body.max - vec2(0., 46. * z))
-                } else {
-                    body
-                };
+                let screen = body;
                 let content = ui
                     .interact(
                         screen.intersect(work),
@@ -732,43 +757,6 @@ impl App {
                             0.
                         },
                     );
-                }
-                if ai {
-                    let draft = self.drafts.entry(id).or_default();
-                    let bar = Rect::from_min_max(
-                        screen.left_bottom() + vec2(8. * z, 0.),
-                        body.max - vec2(23. * z, 8. * z),
-                    );
-                    cp.rect_filled(bar, 11, CARD);
-                    let response = ui.put(
-                        Rect::from_min_max(bar.min + vec2(10., 2.), bar.max - vec2(44., 2.)),
-                        TextEdit::singleline(draft)
-                            .id_salt(("chat", id))
-                            .font(FontId::proportional(14. * z.max(0.83)))
-                            .frame(false)
-                            .text_color(INK)
-                            .hint_text(format!("Message {}…", NAMES[o.kind])),
-                    );
-                    if response.has_focus() {
-                        self.focus = None;
-                    }
-                    let enter = response.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-                    if (btn(
-                        ui,
-                        Rect::from_center_size(
-                            bar.right_center() - vec2(19., 0.),
-                            vec2(30., 30. * z.min(1.)),
-                        ),
-                        "arrow-up",
-                        "",
-                        "Send to current CLI prompt",
-                        true,
-                    ) || enter)
-                        && !draft.trim().is_empty()
-                        && self.pending.is_none()
-                    {
-                        message = Some((id, draft.clone()));
-                    }
                 }
                 if self.terms.get(&id).is_none_or(|t| t.ended) {
                     if btn(
@@ -867,22 +855,6 @@ impl App {
                 o.w = (o.w + d.x).clamp(mw, 2400.);
                 o.h = (o.h + d.y).clamp(mh, 1800.);
                 self.dirty = true;
-            }
-        }
-        if let Some((id, s)) = message {
-            if !self.data.connected(id).is_empty() {
-                self.review(id);
-                self.task = s;
-            } else {
-                match self.terms[&id].paste(&s) {
-                    Ok(()) => {
-                        self.pending = Some((id, ctx.input(|i| i.time) + 0.32));
-                        self.focus = Some(id);
-                        self.drafts.remove(&id);
-                        ctx.request_repaint();
-                    }
-                    Err(e) => self.notice = e,
-                }
             }
         }
         if let Some(id) = raise {
@@ -1049,6 +1021,24 @@ impl App {
             self.reset();
             self.open_setup(false);
         }
+        if self.history.is_some()
+            && btn(
+                ui,
+                rr(view.left() + 14., 76., 161., 34.),
+                "undo-2",
+                "Undo agent edit",
+                "Restore the previous canvas",
+                true,
+            )
+        {
+            if let Some((items, links)) = self.history.take() {
+                self.data.items = items;
+                self.data.links = links;
+                self.load_images(ctx);
+                self.dirty = true;
+                self.reset();
+            }
+        }
         if !self.notice.is_empty() {
             let n = Rect::from_center_size(dock.center() - vec2(0., 53.), vec2(485., 32.));
             p.rect_filled(n, 14, CARD);
@@ -1213,7 +1203,7 @@ impl App {
                         Dialog::Send(a, b) => self.send_image(a, b, time),
                         Dialog::Close(id) => {
                             self.terms.remove(&id);
-                            self.drafts.remove(&id);
+                            self.history = None;
                             self.data.items.retain(|o| o.id != id);
                             self.data.links.retain(|&(a, b)| a != id && b != id);
                             self.reset();
@@ -1266,6 +1256,7 @@ impl eframe::App for App {
             }
         }
         let modal = self.dialog.is_some();
+        let image_paste = clipboard::take();
         if !modal {
             let dropped = ctx.input(|i| {
                 i.raw
@@ -1277,14 +1268,8 @@ impl eframe::App for App {
             if !dropped.is_empty() {
                 self.files(ctx, dropped);
             }
-            if self.focus.is_none_or(|id| !self.terms.contains_key(&id))
-                && !ctx.wants_keyboard_input()
-                && ctx.input(|i| {
-                    i.events.iter().any(|e| matches!(e, Event::Paste(_)))
-                        || i.modifiers.ctrl && i.key_pressed(Key::V)
-                })
-            {
-                self.paste_image(ctx, false);
+            if image_paste {
+                self.paste_image(ctx, true);
             }
         }
         CentralPanel::default()
@@ -1310,6 +1295,12 @@ impl eframe::App for App {
             } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.reset();
             }
+        }
+        if self.dirty {
+            self.history = None;
+        }
+        if !image_paste {
+            self.service(ctx);
         }
         if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
             self.save_board()
@@ -1365,10 +1356,11 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Folio Workspace",
+        "Folio Canvas",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
+            clipboard::install(cc);
             let mut fonts = FontDefinitions::default();
             for (name, family, file) in [
                 ("body", FontFamily::Proportional, "segoeui"),
@@ -1436,7 +1428,7 @@ fn main() -> eframe::Result {
                 path,
                 texture: grain(ctx),
                 terms: HashMap::new(),
-                drafts: HashMap::new(),
+                history: None,
                 focus: None,
                 chosen: 0,
                 tool: 0,
@@ -1543,7 +1535,7 @@ fn canvas_workflow() {
         path: path.join("test.json"),
         texture: grain(&ctx),
         terms: HashMap::new(),
-        drafts: HashMap::new(),
+        history: None,
         focus: None,
         chosen: 0,
         tool: 0,

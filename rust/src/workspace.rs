@@ -70,7 +70,7 @@ pub struct Setup {
     pub tab: usize,
     pub tint: usize,
     pub font: usize,
-    pub draft: String,
+    pub canvas: bool,
     pub shell: String,
     pub monitor: bool,
     pub settings: bool,
@@ -385,9 +385,10 @@ impl App {
  toggle(ui,f(20.,215.,458.,38.),"Show terminal activity",&mut m.monitor);
  text(&p,at(20.,265.),"A dot in the title bar lights up when new output arrives.",13.,DIM,false);
  if self.chosen<3{
- text(&p,at(20.,318.),"First message",15.,FG,true);
- edit(ui,f(19.,337.,462.,41.),&mut m.draft,"Optional · ask about this repository");
- text(&p,at(20.,402.),"The message stays in the composer until you send it.",13.,DIM,false);
+ toggle(ui,f(20.,308.,458.,38.),"Canvas access",&mut m.canvas);
+ text(&p,at(20.,365.),"Allow this agent to read and edit the active project board.",13.,DIM,false);
+ text(&p,at(20.,388.),"Images are shared on request. Terminal text stays private.",13.,DIM,false);
+ text(&p,at(20.,411.),"Toggle access later using the panel icon on the terminal.",13.,DIM,false);
  }else{text(&p,at(20.,320.),"Shell sessions accept input directly in the terminal.",14.,FG,false);}
  }
  if !self.notice.is_empty(){text(&p,at(20.,size.y-20.),&short(&self.notice,66),13.,Color32::LIGHT_RED,false);}
