@@ -7,6 +7,8 @@ Parallel agents in git worktrees under .worktrees/ (ignored), each with its own 
 - v2/library: inline rename, nested folders, search, trash, versioned storage, backups and recovery, PNG and .folio export/import. Owns library.rs, storage.
 - v2/agents: provider discovery, terminal emulation (colors, selection, scrollback), roles and status chips, link flow animation and handoff history, finished MCP bridge, session lifecycle. Owns terminal/agent/context/workspace/clipboard.
 Checks for every merge: `./rust/cargo.ps1 test --release --locked`, `./rust/build.ps1`, capture modes (`build/Folio Canvas.exe paper|picker|shell|links|bundle|...` write build/<mode>.png) reviewed visually, then a real launch exercised by the integrator.
+WARNING: `git worktree remove --force` follows directory junctions and deleted the shared build/runtime, build/providers and build/linux-agents contents (2026-12-14 00:33). They were reinstalled with the README commands and verified (node 22.24.0, gemini 0.73.0, WSL codex 0.154.0 and gemini 0.73.0). Before removing a worktree, delete its junctions with `cmd /c rmdir <junction>` first.
+Merged: v2/library (56a5a27, 26 tests). Real launch with FOLIO_HOME=build/qa-home on a copy of the user library: opened, migrated to version 2 with a before-v2 backup, 83 MB working set, 0 ms CPU over 4 s idle, clean exit with an exit backup.
 Power: sleep and hibernate timeouts were already 0 (never) on AC and DC in the active High performance plan; nothing changed. Claude app keep-awake hold is on for the session.
 
 # Resume here • Folio • 2026-12-13
