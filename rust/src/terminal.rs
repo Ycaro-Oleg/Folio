@@ -359,3 +359,8 @@ fn interactive_startup_no_prompt() {
         assert!(alive && visible);
     }
 }
+impl Terminal {
+    pub fn visible_text(&self) -> String {
+        self.parser.lock().unwrap().screen().contents()
+    }
+}

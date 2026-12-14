@@ -1,6 +1,10 @@
 #![windows_subsystem = "windows"]
+mod context;
+mod library;
 mod terminal;
+use context::{fit_image, IMAGE};
 use eframe::egui::*;
+use library::{short, Browser, Library};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -129,6 +133,7 @@ impl Item {
         match self.kind {
             SKETCH => "Sketch",
             NOTE => "Note",
+            IMAGE => "Image",
             k => NAMES[k],
         }
     }
@@ -183,6 +188,8 @@ impl Item {
 }
 #[derive(Serialize, Deserialize)]
 struct Book {
+    #[serde(default)]
+    library: Library,
     items: Vec<Item>,
     links: Vec<(u64, u64)>,
     next: u64,
@@ -192,6 +199,7 @@ impl Default for Book {
     fn default() -> Self {
         let folder = format!("{ROOT}/data/Projects/Sketchbook");
         Self {
+            library: Library::default(),
             items: vec![
                 Item::new(1, SKETCH, -390., -152., folder.clone()),
                 Item {
@@ -208,12 +216,14 @@ impl Default for Book {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
+    Create(bool),
     Add,
     Close(u64),
     Send(u64, u64),
     Quit,
 }
 struct App {
+    lib: Browser,
     data: Book,
     terms: HashMap<u64, Terminal>,
     drafts: HashMap<u64, String>,
@@ -368,6 +378,7 @@ impl App {
         Ok(())
     }
     fn fit(&mut self, r: Rect) {
+        let r = self.viewport(r);
         let mut b = Rect::NOTHING;
         for i in &self.data.items {
             b = b.union(rr(i.x, i.y, i.w, i.h));
@@ -382,77 +393,14 @@ impl App {
             self.z = 1.;
         }
     }
-    fn choose_link(&mut self, id: u64) {
-        if let Some(first) = self.source.take() {
-            let (a, b) = if self.find(first).kind == SKETCH {
-                (first, id)
-            } else {
-                (id, first)
-            };
-            if self.find(a).kind != SKETCH || self.find(b).kind >= 3 {
-                self.notice = "Choose one sketch and one AI terminal.".into();
-                return;
-            }
-            if !self.terms.contains_key(&b) || self.terms[&b].ended {
-                self.notice = "Start the agent first.".into();
-                return;
-            }
-            if self.find(a).lines.is_empty() {
-                self.notice = "The sketch is empty.".into();
-                return;
-            }
-            self.dialog = Some(Dialog::Send(a, b));
-            self.notice.clear();
-        } else {
-            self.source = Some(id);
-            self.notice = "Select the other end of the link".into();
-        }
-    }
-    fn send_image(&mut self, a: u64, b: u64, time: f64) -> Result<(), String> {
-        let item = self.find(b);
-        if item.kind >= 3 || self.terms.get(&b).is_none_or(|t| t.ended) {
-            return Err("Open an AI terminal first".into());
-        }
-        let png = self.find(a).image()?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let file = format!("folio-sketch-{stamp}.png");
-        let path = Path::new(&item.folder).join(&file);
-        let mut out = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-            .map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut out, &png).map_err(|e| e.to_string())?;
-        drop(out);
-        let instruction = match item.kind {
-            0 => "Use the Read tool to view",
-            1 => "Use view_image to inspect",
-            _ => "Inspect",
-        };
-        let prefix = if item.kind == 2 { "@" } else { "" };
-        let task: String = self.task.chars().filter(|c| !c.is_control()).collect();
-        self.terms[&b].paste(&format!("{instruction} {prefix}{file} in the working directory. If you cannot view the PNG, stop and tell me. {task}"))?;
-        self.pending = Some((b, time + 0.38));
-        if !self.data.links.contains(&(a, b)) {
-            self.data.links.push((a, b))
-        }
-        self.dirty = true;
-        self.reset();
-        self.focus = Some(b);
-        self.dialog = None;
-        self.notice = format!("Saved {file}");
-        Ok(())
-    }
     fn board(&mut self, ui: &mut Ui, r: Rect, ctx: &Context) {
         let p = ui.painter().clone();
-        let center = r.center() - vec2(0., 14.);
-        let work = rr(0., 58., r.width(), r.height() - 58.);
+        let view = self.viewport(r);
+        let center = view.center() - vec2(0., 14.);
+        let work = rr(view.left(), 58., view.width(), r.height() - 58.);
         let bg = ui.interact(work, Id::new("paper"), Sense::click_and_drag());
         let pointer = ctx.pointer_hover_pos().unwrap_or_default();
-        let dock = Rect::from_center_size(pos2(r.center().x, r.bottom() - 53.), vec2(392., 56.));
+        let dock = Rect::from_center_size(pos2(view.center().x, r.bottom() - 53.), vec2(436., 56.));
         let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
         let old_origin = center + self.pan;
         let hit = self
@@ -592,6 +540,8 @@ impl App {
                 head.left_center() + vec2(21. * z, 0.),
                 if term {
                     "square-terminal"
+                } else if o.kind == IMAGE {
+                    "image"
                 } else if note {
                     "sticky-note"
                 } else {
@@ -627,6 +577,13 @@ impl App {
                     SOFT,
                     false,
                 );
+            }
+            if o.kind == IMAGE {
+                if let Some(img) = self.lib.images.get(&id) {
+                    fit_image(&cp, img, body.shrink(5. * z))
+                } else {
+                    text(&cp, body.center(), "Unavailable", 12., SOFT, false);
+                }
             }
             if o.kind == SKETCH {
                 cp.line_segment([head.left_bottom(), head.right_bottom()], (1., LINE));
@@ -667,7 +624,15 @@ impl App {
                 }
                 continue;
             }
-            if note {
+            if o.kind == IMAGE {
+                if ui
+                    .interact(body.intersect(work), Id::new(("photo", id)), Sense::click())
+                    .clicked()
+                {
+                    self.focus = Some(id);
+                    raise = Some(id);
+                }
+            } else if note {
                 let edit = ui.put(
                     body.shrink(12. * z),
                     TextEdit::multiline(&mut o.body)
@@ -850,14 +815,19 @@ impl App {
             }
         }
         if let Some((id, s)) = message {
-            match self.terms[&id].paste(&s) {
-                Ok(()) => {
-                    self.pending = Some((id, ctx.input(|i| i.time) + 0.32));
-                    self.focus = Some(id);
-                    self.drafts.remove(&id);
-                    ctx.request_repaint();
+            if !self.data.connected(id).is_empty() {
+                self.review(id);
+                self.task = s;
+            } else {
+                match self.terms[&id].paste(&s) {
+                    Ok(()) => {
+                        self.pending = Some((id, ctx.input(|i| i.time) + 0.32));
+                        self.focus = Some(id);
+                        self.drafts.remove(&id);
+                        ctx.request_repaint();
+                    }
+                    Err(e) => self.notice = e,
                 }
-                Err(e) => self.notice = e,
             }
         }
         if let Some(id) = raise {
@@ -893,7 +863,14 @@ impl App {
         icon(&p, pos2(32., 29.), "layers", 22., GREEN);
         text(&p, pos2(53., 28.), "Folio", 22., INK, true);
         icon(&p, pos2(125., 30.), "chevron-right", 15., SOFT);
-        text(&p, pos2(149., 30.), "Sketchbook", 15., SOFT, false);
+        text(
+            &p,
+            pos2(149., 30.),
+            &short(&self.data.library.project, 15),
+            15.,
+            SOFT,
+            false,
+        );
         if btn(
             ui,
             rr(r.width() - 157., 11., 139., 36.),
@@ -905,7 +882,7 @@ impl App {
             self.dialog = Some(Dialog::Add);
             self.reset();
         }
-        let zoom = rr(r.width() - 166., 74., 148., 38.);
+        let zoom = rr(view.right() - 166., 74., 148., 38.);
         surface(&p, zoom, 18, CARD, LINE);
         if btn(
             ui,
@@ -941,9 +918,10 @@ impl App {
         for (idx, (ic, tip)) in [
             ("mouse-pointer-2", "Move by title bar"),
             ("pencil", "Draw on a sketch"),
-            ("link-2", "Link sketch and agent"),
+            ("link-2", "Link two items · repeat to remove"),
             ("notebook-pen", "New sketch"),
             ("sticky-note", "New note"),
+            ("image-plus", "Import screenshots"),
             ("expand", "Fit canvas"),
         ]
         .iter()
@@ -967,7 +945,7 @@ impl App {
                     0..=2 => {
                         self.tool = idx;
                         if idx == 2 {
-                            self.notice = "Select a sketch or agent terminal".into()
+                            self.notice = "Choose two items · repeat a pair to unlink".into()
                         }
                         if idx == 1 {
                             self.notice = "Draw inside a sketch sheet".into()
@@ -979,6 +957,7 @@ impl App {
                     4 => {
                         let _ = self.add(NOTE, ctx);
                     }
+                    5 => self.pick(ctx),
                     _ => self.fit(r),
                 }
             }
@@ -1011,7 +990,8 @@ impl App {
             472.,
             match d {
                 Dialog::Add => 348.,
-                Dialog::Send(..) => 455.,
+                Dialog::Send(..) => 472.,
+                Dialog::Create(_) => 247.,
                 _ => 197.,
             },
         );
@@ -1102,55 +1082,50 @@ impl App {
                             self.dirty = true;
                         }
                     }
-                    Dialog::Send(a, b) => {
-                        let sketch_item = self.find(a);
-                        let dest = self.find(b);
+                    Dialog::Send(_, b) => {
+                        self.preview(ui, root, b);
+                        ok = "Send context";
+                    }
+                    Dialog::Create(folder) => {
                         text(
                             &p,
                             pos(24., 34.),
-                            &format!("Link sketch to {}", dest.name()),
+                            if folder { "New folder" } else { "New project" },
                             21.,
                             INK,
                             true,
                         );
-                        let z = (410. / sketch_item.w).min(170. / (sketch_item.h - 38.));
-                        let preview = Rect::from_center_size(
-                            pos(235., 149.),
-                            vec2(sketch_item.w, sketch_item.h - 38.) * z,
-                        );
-                        p.rect(preview, 8, PAPER, (1., LINE), StrokeKind::Inside);
-                        sketch(&p, sketch_item, preview, z);
                         text(
                             &p,
-                            pos(24., 252.),
-                            "Saves a PNG here and submits it to the current CLI prompt.",
+                            pos(24., 82.),
+                            if folder {
+                                "Folder name"
+                            } else {
+                                "Project name"
+                            },
                             14.,
-                            INK,
-                            false,
-                        );
-                        text(
-                            &p,
-                            pos(24., 274.),
-                            &dest.folder.chars().take(59).collect::<String>(),
-                            13.,
-                            SOFT,
-                            false,
-                        );
-                        text(
-                            &p,
-                            pos(24., 297.),
-                            "Check that the agent is ready at an empty prompt. Uses credits.",
-                            13.,
                             SOFT,
                             false,
                         );
                         ui.put(
-                            field(24., 313., 423., 47.),
-                            TextEdit::singleline(&mut self.task)
-                                .margin(9.)
-                                .font(FontId::proportional(14.)),
+                            field(24., 101., 421., 39.),
+                            TextEdit::singleline(&mut self.lib.edit).margin(9.),
                         );
-                        ok = "Link & send";
+                        if !folder {
+                            text(
+                                &p,
+                                pos(24., 155.),
+                                &format!("In {}", self.lib.group),
+                                13.,
+                                SOFT,
+                                false,
+                            );
+                        }
+                        ok = if folder {
+                            "Create folder"
+                        } else {
+                            "Create project"
+                        };
                     }
                     Dialog::Close(id) => {
                         text(
@@ -1198,13 +1173,25 @@ impl App {
                         false,
                     );
                 }
-                if btn(ui, field(195., bottom, 88., 38.), "", "Cancel", "", false) {
+                if btn(
+                    ui,
+                    field(181., bottom, 108., 38.),
+                    "",
+                    if matches!(d, Dialog::Send(..)) {
+                        "Keep links"
+                    } else {
+                        "Cancel"
+                    },
+                    "",
+                    false,
+                ) {
                     self.dialog = None;
                     self.reset();
                 }
                 if btn(ui, field(295., bottom, 151., 38.), "", ok, "", true) {
                     let result = match d {
                         Dialog::Add => self.add(self.chosen, ctx),
+                        Dialog::Create(folder) => self.create(folder, ctx),
                         Dialog::Send(a, b) => self.send_image(a, b, time),
                         Dialog::Close(id) => {
                             self.terms.remove(&id);
@@ -1261,6 +1248,27 @@ impl eframe::App for App {
             }
         }
         let modal = self.dialog.is_some();
+        if !modal {
+            let dropped = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            });
+            if !dropped.is_empty() {
+                self.files(ctx, dropped);
+            }
+            if self.focus.is_none_or(|id| !self.terms.contains_key(&id))
+                && !ctx.wants_keyboard_input()
+                && ctx.input(|i| {
+                    i.events.iter().any(|e| matches!(e, Event::Paste(_)))
+                        || i.modifiers.ctrl && i.key_pressed(Key::V)
+                })
+            {
+                self.paste_image(ctx, false);
+            }
+        }
         CentralPanel::default()
             .frame(Frame::NONE.fill(PAPER))
             .show(ctx, |ui| {
@@ -1268,6 +1276,7 @@ impl eframe::App for App {
                     ui.disable();
                 }
                 self.board(ui, r, ctx);
+                self.sidebar(ui, r, ctx);
             });
         if let Some(d) = self.dialog {
             self.modal(ctx, r, d, time)
@@ -1324,7 +1333,12 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let shot = std::env::args()
         .nth(1)
-        .filter(|s| matches!(s.as_str(), "paper" | "picker" | "shell"))
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "paper" | "picker" | "shell" | "links" | "bundle"
+            )
+        })
         .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -1333,7 +1347,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Folio Paper",
+        "Folio Library",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
@@ -1370,7 +1384,7 @@ fn main() -> eframe::Result {
             style.selection.bg_fill = Color32::from_rgb(178, 209, 185);
             style.override_text_color = Some(INK);
             ctx.set_visuals(style);
-            let path = PathBuf::from(ROOT).join("data/paper.json");
+            let path = PathBuf::from(ROOT).join("data/library.json");
             let mut data = Book::default();
             fs::create_dir_all(&data.folder)?;
             let lock = if shot.is_empty() {
@@ -1381,14 +1395,22 @@ fn main() -> eframe::Result {
                     .truncate(false)
                     .share_mode(0)
                     .open(path.with_extension("lock"))?;
-                if path.exists() {
-                    data = serde_json::from_slice(&fs::read(&path)?)?;
+                let source = if path.exists() {
+                    path.clone()
+                } else {
+                    path.with_file_name("paper.json")
+                };
+                if source.exists() {
+                    data = serde_json::from_slice(&fs::read(source)?)?;
                 }
                 Some(lock)
             } else {
                 None
             };
+            data.init();
+            let migrate = shot.is_empty() && !path.exists();
             let mut app = App {
+                lib: Browser::default(),
                 data,
                 path,
                 texture: grain(ctx),
@@ -1401,16 +1423,44 @@ fn main() -> eframe::Result {
                 dialog: None,
                 pan: Vec2::ZERO,
                 z: 1.,
-                dirty: false,
+                dirty: migrate,
                 notice: String::new(),
-                task: "Build the prototype from this sketch using our conversation as context."
-                    .into(),
+                task: "Use all linked references and notes for the current task.".into(),
                 allow_exit: false,
                 shot,
                 frames: 0,
                 pending: None,
                 _lock: lock,
             };
+            app.load_images(ctx);
+            if matches!(app.shot.as_str(), "links" | "bundle") {
+                app.data.library.right = app.shot == "bundle";
+                app.data.library.project = "Navigation study".into();
+                app.data.items.clear();
+                let folder = app.data.folder.clone();
+                let mut note = Item::new(1, NOTE, -610., -72., folder.clone());
+                note.body="Keep the same navigation bar across both layouts. Match the spacing in the first reference.".into();
+                app.data.items.push(note);
+                for (id, source, y) in [(2, "picker", -340.), (3, "paper", 24.)] {
+                    let mut item = Item::new(id, IMAGE, -275., y, folder.clone());
+                    item.body = format!("Reference {id}.png");
+                    item.w = 430.;
+                    item.h = 315.;
+                    let img =
+                        image::open(Path::new(ROOT).join(format!("build/{source}.png"))).unwrap();
+                    app.lib.images.insert(id, context::texture(ctx, img));
+                    app.data.items.push(item);
+                }
+                let mut agent = Item::new(4, 1, 270., -147., folder);
+                agent.w = 430.;
+                agent.h = 300.;
+                app.data.items.push(agent);
+                app.data.links = vec![(1, 2), (1, 3), (2, 4), (3, 4)];
+                app.data.next = 5;
+                if app.shot == "bundle" {
+                    app.review(4);
+                }
+            }
             if app.shot == "picker" {
                 app.dialog = Some(Dialog::Add);
             }
@@ -1452,6 +1502,7 @@ fn canvas_workflow() {
     let path = Path::new(ROOT).join("build/qa-local");
     fs::create_dir_all(&path).unwrap();
     let mut app = App {
+        lib: Browser::default(),
         data: Book::default(),
         path: path.join("test.json"),
         texture: grain(&ctx),
@@ -1473,6 +1524,8 @@ fn canvas_workflow() {
         pending: None,
         _lock: None,
     };
+    app.data.init();
+    app.data.library.hidden = true;
     app.data.items.truncate(1);
     app.data.folder = path.display().to_string();
     let r = rr(0., 0., 1220., 770.);
@@ -1489,6 +1542,7 @@ fn canvas_workflow() {
                         ui.disable();
                     }
                     a.board(ui, r, ctx);
+                    a.sidebar(ui, r, ctx);
                 });
                 if let Some(d) = a.dialog {
                     a.modal(ctx, r, d, 1.)
@@ -1518,7 +1572,14 @@ fn canvas_workflow() {
             }
         }
     };
-    click(&mut app, pos2(322., 325.), pos2(421., 387.));
+    click(&mut app, pos2(294., 28.), pos2(294., 28.));
+    assert!(!app.data.library.hidden);
+    click(&mut app, pos2(124., 191.), pos2(124., 191.));
+    click(&mut app, pos2(240., 84.), pos2(240., 84.));
+    assert!(app.data.library.right);
+    click(&mut app, pos2(294., 28.), pos2(294., 28.));
+    assert!(app.data.library.hidden);
+    click(&mut app, pos2(512., 325.), pos2(600., 387.));
     assert!(!app.find(1).lines.is_empty());
     click(&mut app, pos2(1133., 31.), pos2(1133., 31.));
     assert!(app.dialog == Some(Dialog::Add));
@@ -1547,6 +1608,72 @@ fn canvas_workflow() {
     assert!(app.terms[&3].contains("1081"));
     assert!(app.data.links.contains(&(1, 3)));
     app.save_board();
-    let restored: Book = serde_json::from_slice(&fs::read(app.path).unwrap()).unwrap();
+    let restored: Book = serde_json::from_slice(&fs::read(&app.path).unwrap()).unwrap();
     assert_eq!(restored.links, vec![(1, 3)]);
+    let mut note = Item::new(4, NOTE, 0., 0., String::new());
+    note.body = "Match navbar on every screen".into();
+    app.data.items.push(note);
+    app.data.next = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as u64;
+    let first = app.data.next;
+    for color in [20u8, 90, 160] {
+        let img = image::RgbaImage::from_pixel(30, 20, image::Rgba([color, 11, 21, 255]));
+        app.import(
+            &ctx,
+            image::DynamicImage::ImageRgba8(img),
+            format!("Ref {color}"),
+        )
+        .unwrap();
+    }
+    let ids = [first, first + 1, first + 2];
+    for image in ids {
+        app.data.links.extend([(4, image), (image, 3)]);
+    }
+    app.data.links.push((first + 1, first));
+    app.data
+        .items
+        .push(Item::new(5, NOTE, 0., 0., String::new()));
+    app.data.items.push(Item::new(6, 2, 0., 0., String::new()));
+    app.data.links.extend([(5, 6), (first, 6)]);
+    assert_eq!(
+        app.data.connected(3),
+        vec![1, 4, first, first + 1, first + 2]
+    );
+    let request = app.stage(3).unwrap();
+    let file = request
+        .split_whitespace()
+        .find(|v| v.ends_with("context.json"))
+        .unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join(file)).unwrap()).unwrap();
+    let nodes = manifest["items"].as_array().unwrap();
+    assert_eq!(nodes.len(), 5);
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|v| v["text"] == "Match navbar on every screen")
+            .count(),
+        1
+    );
+    for n in nodes.iter().filter(|v| v["type"] == "Image") {
+        assert!(path
+            .join(file)
+            .parent()
+            .unwrap()
+            .join(n["file"].as_str().unwrap())
+            .is_file());
+    }
+    assert_eq!(nodes.iter().filter(|v| v["type"] == "Image").count(), 3);
+    app.data.library.others.push(library::Page::default());
+    app.data.switch(0);
+    assert!(app.data.items.is_empty());
+    app.data.switch(0);
+    assert_eq!(app.data.connected(3).len(), 5);
+    for id in ids {
+        let file = app.find(id).asset();
+        assert!(file.starts_with(Path::new(ROOT).join("data/images")));
+        fs::remove_file(file).unwrap();
+    }
 }
