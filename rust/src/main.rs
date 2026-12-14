@@ -2,6 +2,7 @@
 mod context;
 mod library;
 mod terminal;
+mod workspace;
 use context::{fit_image, IMAGE};
 use eframe::egui::*;
 use library::{short, Browser, Library};
@@ -116,6 +117,14 @@ fn btn(ui: &mut Ui, r: Rect, ic: &str, title: &str, tip: &str, active: bool) -> 
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Item {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    tint: usize,
+    #[serde(default)]
+    font: usize,
+    #[serde(default)]
+    monitor: bool,
     id: u64,
     x: f32,
     y: f32,
@@ -130,6 +139,12 @@ const SKETCH: usize = 4;
 const NOTE: usize = 5;
 impl Item {
     fn name(&self) -> &str {
+        if !self.label.is_empty() {
+            return &self.label;
+        }
+        if self.kind == 3 && workspace::split(&self.folder).is_some() {
+            return "Bash";
+        }
         match self.kind {
             SKETCH => "Sketch",
             NOTE => "Note",
@@ -223,6 +238,7 @@ enum Dialog {
     Quit,
 }
 struct App {
+    setup: workspace::Setup,
     lib: Browser,
     data: Book,
     terms: HashMap<u64, Terminal>,
@@ -339,7 +355,24 @@ impl App {
         let id = self.data.next;
         let mut item = Item::new(id, k, 0., 0., self.data.folder.clone());
         if k < SKETCH {
-            let term = Terminal::spawn(k, Path::new(&item.folder), ctx.clone(), false)?;
+            let startup = if self.dialog == Some(Dialog::Add) {
+                item.folder = self.setup.path()?;
+                item.label = self.setup.label.trim().chars().take(40).collect();
+                item.tint = self.setup.tint;
+                item.font = self.setup.font;
+                item.monitor = self.setup.monitor;
+                if k == 3 {
+                    self.setup.shell.as_str()
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            };
+            let term = Terminal::open(k, Path::new(&item.folder), ctx.clone(), false, startup)?;
+            if self.dialog == Some(Dialog::Add) && k < 3 && !self.setup.draft.is_empty() {
+                self.drafts.insert(id, self.setup.draft.clone());
+            }
             self.terms.insert(id, term);
         }
         self.reset();
@@ -553,13 +586,25 @@ impl App {
             text(
                 &cp,
                 head.left_center() + vec2(39. * z, 0.),
-                o.name(),
+                &short(o.name(), 12),
                 15. * z,
                 INK,
                 true,
             );
             if term {
                 let live = self.terms.get(&id).is_some_and(|t| !t.ended);
+                let tint = workspace::TINT[o.tint.min(4)];
+                cp.line_segment(
+                    [
+                        head.left_bottom() + vec2(4., -1.),
+                        head.right_bottom() - vec2(4., 1.),
+                    ],
+                    (2., tint),
+                );
+                if live && o.monitor && self.terms[&id].active() {
+                    cp.circle_filled(head.right_center() - vec2(50. * z, 0.), 4., tint);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(320));
+                }
                 let title = if live {
                     Path::new(&o.folder)
                         .file_name()
@@ -572,7 +617,17 @@ impl App {
                 text(
                     &cp,
                     head.left_center() + vec2(137. * z, 0.),
-                    &title.chars().take(22).collect::<String>(),
+                    &short(
+                        &format!(
+                            "{}  /  {title}",
+                            if workspace::split(&o.folder).is_some() {
+                                "WSL"
+                            } else {
+                                "Local"
+                            }
+                        ),
+                        ((o.w - 205.) / 7.) as usize,
+                    ),
                     12. * z,
                     SOFT,
                     false,
@@ -669,7 +724,7 @@ impl App {
                     t.paint(
                         &cp,
                         screen.shrink(11. * z),
-                        z,
+                        z * (1. + o.font.min(2) as f32 * 0.15),
                         focus,
                         if active && !ctx.input(|i| i.modifiers.ctrl) {
                             scroll
@@ -879,8 +934,29 @@ impl App {
             "Open agent picker",
             true,
         ) {
-            self.dialog = Some(Dialog::Add);
-            self.reset();
+            self.open_setup(false);
+        }
+        let (env, location) = if let Some((d, path)) = workspace::split(&self.data.folder) {
+            (format!("WSL · {d}"), path)
+        } else {
+            ("Windows".into(), self.data.folder.clone())
+        };
+        if btn(
+            ui,
+            rr(330., 11., (r.width() - 510.).min(300.), 36.),
+            "folder-open",
+            &short(
+                &format!(
+                    "{}  /  {}",
+                    env,
+                    location.rsplit(['/', char::from(92)]).next().unwrap_or("")
+                ),
+                30,
+            ),
+            &format!("Project folder: {location}"),
+            false,
+        ) {
+            self.open_setup(true);
         }
         let zoom = rr(view.right() - 166., 74., 148., 38.);
         surface(&p, zoom, 18, CARD, LINE);
@@ -971,7 +1047,7 @@ impl App {
             true,
         ) {
             self.reset();
-            self.dialog = Some(Dialog::Add);
+            self.open_setup(false);
         }
         if !self.notice.is_empty() {
             let n = Rect::from_center_size(dock.center() - vec2(0., 53.), vec2(485., 32.));
@@ -986,6 +1062,10 @@ impl App {
         }
     }
     fn modal(&mut self, ctx: &Context, r: Rect, d: Dialog, time: f64) {
+        if d == Dialog::Add {
+            self.setup_modal(ctx, r);
+            return;
+        }
         let size = vec2(
             472.,
             match d {
@@ -1017,71 +1097,9 @@ impl App {
                     return;
                 }
                 let bottom = size.y - 62.;
-                let mut ok = "Open terminal";
+                let ok;
                 match d {
-                    Dialog::Add => {
-                        text(&p, pos(24., 34.), "New terminal", 22., INK, true);
-                        text(&p, pos(25., 80.), "Choose a session", 14., SOFT, true);
-                        for (k, ic) in ["asterisk", "square-terminal", "sparkles", "terminal"]
-                            .iter()
-                            .enumerate()
-                        {
-                            let card = field(23. + k as f32 * 107., 99., 101., 74.);
-                            let h = ui
-                                .interact(card, Id::new(("agent", k)), Sense::click())
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if h.clicked() {
-                                self.chosen = k;
-                                self.notice.clear();
-                            }
-                            let sel = self.chosen == k;
-                            p.rect(
-                                card,
-                                13,
-                                if sel {
-                                    Color32::from_rgb(223, 235, 212)
-                                } else if h.hovered() {
-                                    HOVER
-                                } else {
-                                    PAPER
-                                },
-                                (1., if sel { GREEN } else { LINE }),
-                                StrokeKind::Inside,
-                            );
-                            icon(
-                                &p,
-                                card.center() - vec2(0., 11.),
-                                ic,
-                                23.,
-                                [
-                                    Color32::from_rgb(182, 80, 38),
-                                    GREEN,
-                                    Color32::from_rgb(56, 87, 177),
-                                    SOFT,
-                                ][k],
-                            );
-                            p.text(
-                                card.center() + vec2(0., 17.),
-                                Align2::CENTER_CENTER,
-                                NAMES[k],
-                                FontId::proportional(14.),
-                                INK,
-                            );
-                        }
-                        text(&p, pos(24., 202.), "Working folder", 14., SOFT, true);
-                        if ui
-                            .put(
-                                field(24., 219., 421., 40.),
-                                TextEdit::singleline(&mut self.data.folder)
-                                    .margin(10.)
-                                    .font(FontId::proportional(14.)),
-                            )
-                            .changed()
-                        {
-                            self.notice.clear();
-                            self.dirty = true;
-                        }
-                    }
+                    Dialog::Add => unreachable!(),
                     Dialog::Send(_, b) => {
                         self.preview(ui, root, b);
                         ok = "Send context";
@@ -1190,7 +1208,7 @@ impl App {
                 }
                 if btn(ui, field(295., bottom, 151., 38.), "", ok, "", true) {
                     let result = match d {
-                        Dialog::Add => self.add(self.chosen, ctx),
+                        Dialog::Add => unreachable!(),
                         Dialog::Create(folder) => self.create(folder, ctx),
                         Dialog::Send(a, b) => self.send_image(a, b, time),
                         Dialog::Close(id) => {
@@ -1347,7 +1365,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Folio Library",
+        "Folio Workspace",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
@@ -1394,7 +1412,7 @@ fn main() -> eframe::Result {
                     .write(true)
                     .truncate(false)
                     .share_mode(0)
-                    .open(path.with_extension("lock"))?;
+                    .open(path.with_extension("lock")).map_err(|e|{rfd::MessageDialog::new().set_title("Folio is already open").set_description("Close the previous Folio window first. Your saved projects will be available here.").show();e})?;
                 let source = if path.exists() {
                     path.clone()
                 } else {
@@ -1408,9 +1426,12 @@ fn main() -> eframe::Result {
                 None
             };
             data.init();
-            let migrate = shot.is_empty() && !path.exists();
+            let bind = path.with_file_name("bind-project.json");
+            let changed = shot.is_empty() && workspace::apply_binding(&mut data, &bind)?;
+            let migrate = shot.is_empty() && (!path.exists() || changed);
             let mut app = App {
                 lib: Browser::default(),
+                setup: workspace::Setup::default(),
                 data,
                 path,
                 texture: grain(ctx),
@@ -1432,6 +1453,12 @@ fn main() -> eframe::Result {
                 pending: None,
                 _lock: lock,
             };
+            if changed {
+                app.save_board();
+                if !app.dirty {
+                    let _ = fs::rename(&bind, bind.with_extension("applied"));
+                }
+            }
             app.load_images(ctx);
             if matches!(app.shot.as_str(), "links" | "bundle") {
                 app.data.library.right = app.shot == "bundle";
@@ -1462,7 +1489,15 @@ fn main() -> eframe::Result {
                 }
             }
             if app.shot == "picker" {
-                app.dialog = Some(Dialog::Add);
+                if let Ok(raw) = fs::read(&app.path) {
+                    if let Ok(mut saved) = serde_json::from_slice::<Book>(&raw) {
+                        let _ = workspace::apply_binding(&mut saved, &bind);
+                        app.data.folder = saved.folder;
+                        app.data.library.project = saved.library.project;
+                    }
+                }
+
+                app.open_setup(false);
             }
             if app.shot == "shell" {
                 app.data.items.truncate(1);
@@ -1503,6 +1538,7 @@ fn canvas_workflow() {
     fs::create_dir_all(&path).unwrap();
     let mut app = App {
         lib: Browser::default(),
+        setup: workspace::Setup::default(),
         data: Book::default(),
         path: path.join("test.json"),
         texture: grain(&ctx),
@@ -1583,9 +1619,9 @@ fn canvas_workflow() {
     assert!(!app.find(1).lines.is_empty());
     click(&mut app, pos2(1133., 31.), pos2(1133., 31.));
     assert!(app.dialog == Some(Dialog::Add));
-    click(&mut app, pos2(766., 343.), pos2(766., 343.));
+    click(&mut app, pos2(787., 225.), pos2(787., 225.));
     assert_eq!(app.chosen, 3);
-    click(&mut app, pos2(752., 519.), pos2(752., 519.));
+    click(&mut app, pos2(824., 132.), pos2(824., 132.));
     assert!(app.terms.contains_key(&3), "{}", app.notice);
     let o = app.find(3);
     let corner =

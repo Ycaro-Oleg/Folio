@@ -27,6 +27,7 @@ pub struct Terminal {
     parser: Arc<Mutex<vt100::Parser>>,
     size: (u16, u16),
     pub ended: bool,
+    last: Arc<Mutex<Option<std::time::Instant>>>,
 }
 fn size(r: u16, c: u16) -> PtySize {
     PtySize {
@@ -38,7 +39,53 @@ fn size(r: u16, c: u16) -> PtySize {
 }
 impl Terminal {
     pub fn spawn(k: usize, folder: &Path, ctx: Context, version: bool) -> Result<Self, String> {
-        let (exe, args) = command(k);
+        Self::open(k, folder, ctx, version, "")
+    }
+    pub fn active(&self) -> bool {
+        self.last
+            .lock()
+            .unwrap()
+            .is_some_and(|s| s.elapsed().as_millis() < 1300)
+    }
+    pub fn open(
+        k: usize,
+        folder: &Path,
+        ctx: Context,
+        version: bool,
+        startup: &str,
+    ) -> Result<Self, String> {
+        let linux = crate::workspace::split(&folder.to_string_lossy());
+        let (exe, mut args) = if let Some((distro, path)) = &linux {
+            let mut args: Vec<PathBuf> = ["-d", distro, "--cd", path, "--exec", "/bin/bash"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            if k == 3 {
+                if startup.is_empty() {
+                    args.push("-i".into())
+                } else {
+                    args.extend(["-ic".into(), startup.into()]);
+                }
+            } else {
+                let bin = match k {
+                    0 => "claude",
+                    1 => "/mnt/u/Personal TLDRAW/build/linux-agents/node_modules/.bin/codex",
+                    _ => "/mnt/u/Personal TLDRAW/build/linux-agents/node_modules/.bin/gemini",
+                };
+                args.extend([
+                    "-ic".into(),
+                    r#"exec "$@""#.into(),
+                    "folio".into(),
+                    bin.into(),
+                ]);
+            }
+            (PathBuf::from(crate::workspace::WSL), args)
+        } else {
+            command(k)
+        };
+        if k == 3 && linux.is_none() && !startup.is_empty() {
+            args.extend(["-NoExit".into(), "-Command".into(), startup.into()]);
+        }
         if !folder.is_dir() {
             return Err("Choose an existing working directory".into());
         }
@@ -50,7 +97,11 @@ impl Terminal {
             .map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(exe);
         cmd.args(args);
-        cmd.cwd(folder);
+        cmd.cwd(if linux.is_some() {
+            Path::new(ROOT)
+        } else {
+            folder
+        });
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         if version {
@@ -63,6 +114,8 @@ impl Terminal {
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let parser = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 2500)));
+        let last = Arc::new(Mutex::new(None));
+        let pulse = last.clone();
         let state = parser.clone();
         let output = writer.clone();
         thread::spawn(move || {
@@ -103,6 +156,7 @@ impl Terminal {
                         tail.clear()
                     }
                 }
+                *pulse.lock().unwrap() = Some(std::time::Instant::now());
                 parser.process(&buf[start..n]);
                 drop(parser);
                 ctx.request_repaint();
@@ -116,6 +170,7 @@ impl Terminal {
             parser,
             size: (24, 80),
             ended: false,
+            last,
         })
     }
     #[cfg(test)]
@@ -362,5 +417,46 @@ fn interactive_startup_no_prompt() {
 impl Terminal {
     pub fn visible_text(&self) -> String {
         self.parser.lock().unwrap().screen().contents()
+    }
+}
+
+#[test]
+#[ignore = "Requires the local WSL checkout"]
+fn ubuntu_workspace() {
+    let target = crate::workspace::unc("Ubuntu-24.04", "/home/ycaro/globetrot");
+    let folder = Path::new(&target);
+    assert!(folder.join("CLAUDE.md").is_file() && folder.join("AGENTS.md").is_file());
+    for k in [3, 0, 1, 2] {
+        let mut t = Terminal::open(
+            k,
+            folder,
+            Context::default(),
+            k != 3,
+            if k == 3 {
+                "pwd; git rev-parse --show-toplevel; git branch --show-current"
+            } else {
+                ""
+            },
+        )
+        .unwrap();
+        for _ in 0..240 {
+            if t.child.try_wait().unwrap().is_some() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(100))
+        }
+        thread::sleep(std::time::Duration::from_millis(250));
+        let txt = t.visible_text();
+        println!(
+            "WSL {} {}",
+            NAMES[k],
+            txt.chars().take(400).collect::<String>()
+        );
+        assert!(t.child.try_wait().unwrap().unwrap().success());
+        if k == 3 {
+            assert!(txt.matches("/home/ycaro/globetrot").count() >= 2 && txt.contains("main"));
+        } else {
+            assert!(txt.contains('.'))
+        }
     }
 }

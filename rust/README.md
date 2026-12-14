@@ -1,6 +1,9 @@
-# Folio Library
-Open U:\Personal TLDRAW\build\Folio Library.exe or Launch.cmd. The active app is Rust. The first launch copies the last saved Paper board into data/library.json. Older apps keep separate data and do not sync. Back up data including data/images while closed. Images are local PNG copies, including when you paste from the clipboard. Keep build/providers and build/runtime for Gemini.
+# Folio Workspace
+Open Launch.cmd or build/Folio Workspace.exe. The folder button next to the project name selects the actual working directory for new terminals. Windows uses native executables. WSL uses the chosen Linux distribution and runs Bash or Linux agents via wsl.exe --cd. Browse opens the system folder chooser. Select a repository root, including a Linux path under WSL. Saving changes the active project's default and leaves other projects and existing sessions alone.
 
+New terminal has quick starts for Claude Code, Codex, Gemini and Shell. Change the name, environment and directory in Details. Turn off Use as project default for a one-session override. Shell optionally runs a command on initial creation. Appearance controls accent and terminal text. Agent can show an activity dot and prefill an unsent message. Login, trust and other approvals happen inside each CLI. Windows and WSL can have separate credentials. The path gives access to project files according to the agent's permissions. It does not import desktop conversation history.
+
+WSL setup on this PC uses Claude from the interactive Linux Bash environment and pinned Codex and Gemini CLIs under build/linux-agents on U:. To restore those two providers run npm install --prefix ./build/linux-agents @openai/codex@0.154.0 @google/gemini-cli@0.73.0 from this repository inside WSL with Node 24. The distribution must mount U: at /mnt/u. Windows file staging uses the matching WSL UNC path. Close older builds before running Workspace. Do not use older builds to edit the new library.
 ## Sidebar
 Use the panel icon beside the project name to hide or show the library. The icon beside Projects moves the library between sides. Create a folder and then a project, or use the plus for a specific folder. Each project has its own canvas. Sessions remain running when you switch projects. On canvas shows item types and link counts. Click an item to center and enlarge it. Use the expand icon on the palette to fit everything.
 
@@ -14,4 +17,5 @@ Use the panel icon beside the project name to hide or show the library. The icon
 ## Development
 Use PowerShell 7 and ./rust/build.ps1 on this machine. The toolchain lives on U: with U:\FolioBuild pointing at build/rust. Run cargo test --release --locked in rust after loading the script's environment. Tests open real local CLI processes without sending a model request. The isolated handoff test uses a PowerShell reader. For captures pass paper, picker or shell to the executable. These modes use sample layouts, skip board persistence, and exit after capture.
 Local paths and CLI discovery in rust/src/terminal.rs are specific to this installation. Gemini dependencies can be restored from the project root with npm.cmd install --prefix build/runtime --ignore-scripts node-win-x64@22.24.0 and npm.cmd install --prefix build/providers @google/gemini-cli@0.73.0. Lucide font and codepoints are bundled under rust/assets with the upstream license.
+
 

@@ -10,11 +10,11 @@ pub struct Library {
 }
 #[derive(Serialize, Deserialize, Default)]
 pub struct Page {
-    group: String,
-    project: String,
+    pub group: String,
+    pub project: String,
     items: Vec<Item>,
     links: Vec<(u64, u64)>,
-    folder: String,
+    pub folder: String,
 }
 #[derive(Default)]
 pub struct Browser {
