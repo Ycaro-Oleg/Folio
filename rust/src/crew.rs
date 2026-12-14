@@ -503,6 +503,9 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                 if selected || hover > 0. {
                     p.rect_filled(row, 8, if selected { Color32::from_rgb(224, 233, 208) } else { HOVER.gamma_multiply(hover) });
                 }
+                if res.has_focus() {
+                    p.rect_stroke(row, 8, (1.2, GREEN), StrokeKind::Inside);
+                }
                 let (glyph, tint, label) = match &opt {
                     Some(r) => (r.icon(), r.color(), r.name().to_string()),
                     None => ("circle-dashed", SOFT, "No role".to_string()),
