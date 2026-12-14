@@ -1,3 +1,14 @@
+# V2.0 • ACTIVE • Claude (integrator) • started 2026-12-13 23:40 local
+Owner handed Folio to Claude overnight (Codex out of quota). Java and the earlier task queue below are history. V1 = `main` on https://github.com/Ycaro-Oleg/Folio (public: project files only, never data/ or build/). V2 work lands on `develop`.
+Baseline: Codex task 14 WIP committed as c4168bc (native Ctrl+V image paste, MCP canvas bridge). main.rs split into theme/model/canvas/chrome/dialogs (d64560b). `terminal::root()` replaces the hard-coded U: path: FOLIO_HOME, else repo when the exe sits in <repo>/build or a cargo target, else %LOCALAPPDATA%/Folio.
+Parallel agents in git worktrees under .worktrees/ (ignored), each with its own FOLIO_TARGET=U:\FolioBuild\target-<name>, build/runtime|providers|linux-agents junctions to the main build/:
+- v2/canvas: ink colors/widths/smoothing, eraser, shapes and text, selection, global undo/redo, shortcuts, snapping. Owns canvas.rs, model.rs.
+- v2/design: theme tokens + night theme, motion and reduced motion, toasts, Ctrl+K palette, help overlay, minimap, restyled chrome and dialogs, onboarding. Owns theme.rs, chrome.rs, dialogs.rs.
+- v2/library: inline rename, nested folders, search, trash, versioned storage, backups and recovery, PNG and .folio export/import. Owns library.rs, storage.
+- v2/agents: provider discovery, terminal emulation (colors, selection, scrollback), roles and status chips, link flow animation and handoff history, finished MCP bridge, session lifecycle. Owns terminal/agent/context/workspace/clipboard.
+Checks for every merge: `./rust/cargo.ps1 test --release --locked`, `./rust/build.ps1`, capture modes (`build/Folio Canvas.exe paper|picker|shell|links|bundle|...` write build/<mode>.png) reviewed visually, then a real launch exercised by the integrator.
+Power: sleep and hibernate timeouts were already 0 (never) on AC and DC in the active High performance plan; nothing changed. Claude app keep-awake hold is on for the session.
+
 # Resume here • Folio • 2026-12-13
 Open U:\Personal TLDRAW in Claude Desktop Code or Codex. This is the authoritative local Git repo. No remote. Read AGENTS.md and DESIGN.md. Owner requires excellent UI/UX, fluid sketching, intentional motion, hover and press feedback, and a Maestri-style view of roles and communication. References https://www.themaestri.app/pt-br and tldraw, Miro, Obsidian, ccanvas. Original Java 17 Swing, Windows first. Keep source, build and boards on U:.
 
