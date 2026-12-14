@@ -14,6 +14,7 @@ mod export;
 mod flow;
 mod help;
 mod history;
+mod icon;
 mod ink;
 mod library;
 mod minimap;
@@ -180,6 +181,8 @@ impl eframe::App for App {
             }
             for event in ctx.input(|i| i.events.clone()) {
                 if let Event::Screenshot { image, .. } = event {
+                    // A fresh FOLIO_HOME (or an installed copy) has no build folder yet.
+                    let _ = fs::create_dir_all(format!("{}/build", crate::terminal::root()));
                     let mut enc = png::Encoder::new(
                         fs::File::create(format!(
                             "{}/build/{}.png",
@@ -269,12 +272,19 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_title("Folio")
+            .with_icon(IconData {
+                rgba: icon::rgba(256),
+                width: 256,
+                height: 256,
+            })
             .with_inner_size(if narrow || shot == "narrow" || shot.ends_with("-narrow") { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
     eframe::run_native(
-        "Folio Canvas",
+        // Window title; storage::refuse finds the open window by it.
+        "Folio",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
@@ -400,6 +410,8 @@ fn main() -> eframe::Result {
                 app.data.library.right = app.shot == "bundle";
                 app.data.library.project = "Navigation study".into();
                 app.data.items.clear();
+                // A sample project folder, so captures never show where Folio runs from.
+                app.data.folder = "C:/Projects/navigation-study".into();
                 let folder = app.data.folder.clone();
                 let mut note = Item::new(1, NOTE, -610., -72., folder.clone());
                 note.body="Keep the same navigation bar across both layouts. Match the spacing in the first reference.".into();

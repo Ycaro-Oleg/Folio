@@ -415,7 +415,8 @@ pub fn refuse(why: Refusal) {
         .show();
     if matches!(why, Refusal::Running) {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let title: Vec<u16> = "Folio Canvas".encode_utf16().chain([0]).collect();
+        // The window title set in main().
+        let title: Vec<u16> = "Folio".encode_utf16().chain([0]).collect();
         // Plain Win32 calls on a window handle owned by another process; no memory is shared.
         unsafe {
             let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
