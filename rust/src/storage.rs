@@ -750,4 +750,52 @@ mod tests {
         }
         assert_eq!(s.wait(14.), 0.);
     }
+
+    #[test]
+    fn autosave_waits_then_writes_in_background() {
+        let dir = scratch("autosave");
+        let ctx = Context::default();
+        let mut app = App::headless(&ctx, dir.join("library.json"));
+        let frame = |app: &mut App, t: f64, press: Option<bool>| {
+            let events = press
+                .map(|pressed| {
+                    vec![Event::PointerButton {
+                        pos: pos2(10., 10.),
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::default(),
+                    }]
+                })
+                .unwrap_or_default();
+            let _ = ctx.run(RawInput { time: Some(t), events, ..Default::default() }, |ctx| app.autosave(ctx));
+        };
+        app.dirty = true;
+        frame(&mut app, 1.0, None);
+        assert!(app.lib.store.pending && !app.dirty);
+        assert!(app.data.library.edited > 0, "board edits stamp the project");
+        frame(&mut app, 1.4, None);
+        assert!(app.lib.store.pending, "still inside the quiet period");
+        frame(&mut app, 1.7, None);
+        assert!(!app.lib.store.pending, "handed to the save thread");
+        assert!(app.lib.store.poll(true).is_none());
+        let (_, from) = parse(&fs::read(&app.path).unwrap()).unwrap();
+        assert_eq!(from, VERSION);
+        // Nothing is written while a pointer button is held.
+        app.lib.touched = true;
+        frame(&mut app, 2.0, Some(true));
+        frame(&mut app, 3.0, None);
+        assert!(app.lib.store.pending);
+        frame(&mut app, 3.1, Some(false));
+        frame(&mut app, 3.2, None);
+        assert!(!app.lib.store.pending);
+        // Exit always leaves an exit backup next to the rolling one.
+        app.shutdown();
+        let names: Vec<String> = backups(&backup_dir(&app.path))
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[0].ends_with("-exit.json"), "{names:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

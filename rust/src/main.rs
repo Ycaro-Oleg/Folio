@@ -178,7 +178,7 @@ fn main() -> eframe::Result {
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle" | "library" | "search" | "rename" | "export"
+                "paper" | "picker" | "shell" | "links" | "bundle" | "library" | "search" | "rename" | "trash" | "export"
             )
         })
         .unwrap_or_default();
@@ -292,7 +292,7 @@ fn main() -> eframe::Result {
                 }
             }
             app.load_images(ctx);
-            if matches!(app.shot.as_str(), "library" | "search" | "rename" | "export") {
+            if matches!(app.shot.as_str(), "library" | "search" | "rename" | "trash" | "export") {
                 app.sample_library(ctx);
             }
             if matches!(app.shot.as_str(), "links" | "bundle") {

@@ -684,8 +684,6 @@ pub fn title(o: &Item) -> String {
     };
     if !text.is_empty() {
         text.to_string()
-    } else if matches!(Kind::of(o.kind), Kind::Sketch) && o.label.is_empty() {
-        format!("Sketch {}", o.id)
     } else {
         heading(o)
     }
@@ -718,6 +716,11 @@ pub struct Browser {
     pub rects: HashMap<Target, Rect>,
     /// The `export` capture mode writes its PNG once frames are running.
     capture_export: bool,
+    /// A row to scroll into view when it is next drawn (the opened project, a rename).
+    reveal: Option<Target>,
+    /// The tree has been drawn once (the active project is revealed on the first draw).
+    shown: bool,
+    reveal_frames: u8,
 }
 
 enum Action {
@@ -785,6 +788,32 @@ fn chevron(p: &Painter, c: Pos2, t: f32, col: Color32) {
         .map(|v| c + vec2(v.x * k - v.y * s, v.x * s + v.y * k))
         .to_vec();
     p.add(Shape::line(pts, Stroke::new(1.5_f32, col)));
+}
+/// Soft fades where a list continues above or below its visible part.
+fn edges<R>(ui: &Ui, out: &eframe::egui::scroll_area::ScrollAreaOutput<R>) {
+    let r = out.inner_rect;
+    let off = out.state.offset.y;
+    let fade = |band: Rect, top: bool| {
+        let (a, b) = if top { (CARD, Color32::TRANSPARENT) } else { (Color32::TRANSPARENT, CARD) };
+        let mut m = eframe::egui::Mesh::default();
+        m.colored_vertex(band.left_top(), a);
+        m.colored_vertex(band.right_top(), a);
+        m.colored_vertex(band.right_bottom(), b);
+        m.colored_vertex(band.left_bottom(), b);
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(0, 2, 3);
+        ui.painter().add(m);
+    };
+    let k = (off / 18.).clamp(0., 1.);
+    if k > 0. {
+        fade(Rect::from_min_size(r.min, vec2(r.width() - 8., 18. * k)), true);
+    }
+    let rest = out.content_size.y - off - r.height();
+    let k = (rest / 18.).clamp(0., 1.);
+    if k > 0. {
+        let h = 18. * k;
+        fade(Rect::from_min_max(pos2(r.left(), r.bottom() - h), pos2(r.right() - 8., r.bottom())), false);
+    }
 }
 /// Live-session pill: a green dot and a count, right-aligned at `right`.
 fn badge(p: &Painter, right: f32, cy: f32, n: usize) -> Rect {
@@ -969,6 +998,8 @@ impl App {
         self.lib.touched = true;
         let g = self.data.library.group.clone();
         self.data.library.closed.retain(|c| !within(&g, c));
+        self.lib.reveal = Some(Target::Project(id));
+        self.lib.reveal_frames = 30;
         self.load_images(ctx);
         self.fit(ctx.screen_rect());
     }
@@ -1021,6 +1052,12 @@ impl App {
                 self.data.library.closed.retain(|c| !within(&g, c));
             }
         }
+        if let Target::Folder(f) = &target {
+            let up = parent(f).to_string();
+            self.data.library.closed.retain(|c| !within(&up, c));
+        }
+        self.lib.reveal = Some(target.clone());
+        self.lib.reveal_frames = 30;
         self.lib.menu = None;
         self.lib.selected = Some(target.clone());
         // Typing must not reach a focused terminal.
@@ -1313,7 +1350,7 @@ impl App {
         // Tree and canvas items share the height; the divider between them can be dragged.
         let lo = TOP + 84.;
         let avail = r.bottom() - lo;
-        let share = if self.data.library.split > 0. { self.data.library.split } else { 0.48 };
+        let share = if self.data.library.split > 0. { self.data.library.split } else { 0.56 };
         let split = (lo + avail * share).clamp(lo + 96., (r.bottom() - 190.).max(lo + 96.));
         let list = Rect::from_min_max(pos2(x + 6., lo), pos2(x + w - 6., split - 5.));
         if self.lib.query.trim().is_empty() {
@@ -1442,12 +1479,24 @@ impl App {
     }
     fn projects(&mut self, ui: &mut Ui, area: Rect, tree: &Tree, act: &mut Vec<Action>) {
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            ScrollArea::vertical()
+            let out = ScrollArea::vertical()
                 .id_salt("projects")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if !self.lib.shown {
+                        self.lib.shown = true;
+                        if self.lib.reveal.is_none() {
+                            self.lib.reveal = Some(Target::Project(tree.active));
+                            self.lib.reveal_frames = 30;
+                        }
+                    }
                     self.branch(ui, tree, "", 0, act);
+                    // Give an expanding folder a moment, but never chase a hidden row later.
+                    self.lib.reveal_frames = self.lib.reveal_frames.saturating_sub(1);
+                    if self.lib.reveal_frames == 0 {
+                        self.lib.reveal = None;
+                    }
                     if !self.data.library.trash.is_empty() {
                         self.trash_rows(ui, tree, act);
                     }
@@ -1459,7 +1508,14 @@ impl App {
                     let hint = Rect::from_min_size(zone.min + vec2(4., 4.), vec2(zone.width() - 8., 28.));
                     self.root_drop(ui, &resp, hint, "root", act);
                 });
+            edges(ui, &out);
         });
+    }
+    fn reveal_row(&mut self, ui: &Ui, target: &Target, rect: Rect) {
+        if self.lib.reveal.as_ref() == Some(target) {
+            ui.scroll_to_rect(rect, Some(Align::Center));
+            self.lib.reveal = None;
+        }
     }
     /// A drop target that moves the dragged project or folder to the top level.
     fn root_drop(&mut self, ui: &Ui, resp: &Response, hint: Rect, name: &'static str, act: &mut Vec<Action>) {
@@ -1523,6 +1579,7 @@ impl App {
         let (_, rect) = ui.allocate_space(vec2(width, ROW));
         let target = Target::Folder(f.to_string());
         self.lib.rects.insert(target.clone(), rect);
+        self.reveal_row(ui, &target, rect);
         let renaming = self.lib.rename.as_ref().is_some_and(|r| r.target == target);
         let resp = ui
             .interact(rect, Id::new(("folder", f)), if renaming { Sense::hover() } else { Sense::click_and_drag() })
@@ -1567,7 +1624,7 @@ impl App {
         }
         let name_x = left + 33.;
         if renaming {
-            self.rename_field(ui, Rect::from_min_max(pos2(name_x - 5., rect.top() + 3.), pos2(right, rect.bottom() - 3.)), act);
+            self.rename_field(ui, Rect::from_min_max(pos2(name_x - 3., rect.top() + 3.), pos2(right, rect.bottom() - 3.)), act);
             return;
         }
         put(ui.painter(), line(ui, leaf(f), bold(13.5), INK, right - name_x - 2.), name_x, cy);
@@ -1596,6 +1653,7 @@ impl App {
         let (_, rect) = ui.allocate_space(vec2(width, ROW));
         let target = Target::Project(e.id);
         self.lib.rects.insert(target.clone(), rect);
+        self.reveal_row(ui, &target, rect);
         let renaming = self.lib.rename.as_ref().is_some_and(|r| r.target == target);
         let resp = ui
             .interact(rect, Id::new(("project", e.id)), if renaming { Sense::hover() } else { Sense::click_and_drag() })
@@ -1635,10 +1693,16 @@ impl App {
         } else {
             let when = storage::ago(e.edited, tree.now);
             if !when.is_empty() {
+                // In a narrow sidebar the name wins over the time (shown in the tooltip instead).
                 let g = line(ui, &when, FontId::proportional(11.5), SOFT, 60.);
-                right -= g.size().x + 4.;
-                put(ui.painter(), g, right, cy);
-                right -= 7.;
+                let font = if active { bold(13.5) } else { FontId::proportional(13.5) };
+                let full = ui.fonts(|f| f.layout_no_wrap(e.name.clone(), font, INK)).size().x;
+                let live = if tree.live.contains_key(&e.id) { 34. } else { 0. };
+                if left + 33. + full + live + g.size().x + 14. <= right {
+                    right -= g.size().x + 4.;
+                    put(ui.painter(), g, right, cy);
+                    right -= 7.;
+                }
             }
         }
         if let Some(&n) = tree.live.get(&e.id) {
@@ -1651,7 +1715,7 @@ impl App {
         }
         let name_x = left + 33.;
         if renaming {
-            self.rename_field(ui, Rect::from_min_max(pos2(name_x - 5., rect.top() + 3.), pos2(right, rect.bottom() - 3.)), act);
+            self.rename_field(ui, Rect::from_min_max(pos2(name_x - 3., rect.top() + 3.), pos2(right, rect.bottom() - 3.)), act);
             return;
         }
         let font = if active { bold(13.5) } else { FontId::proportional(13.5) };
@@ -1672,8 +1736,13 @@ impl App {
         if let (Some(_), Some((id, after))) = (resp.dnd_release_payload::<Drag>(), drop) {
             act.push(Action::MoveProject(id, e.group.clone(), Some((e.id, after))));
         }
-        if cut {
-            resp.on_hover_text(&e.name);
+        // On hover the time gives way to the actions button, so the tooltip carries it.
+        if cut || near {
+            resp.on_hover_text(if e.edited == 0 {
+                e.name.clone()
+            } else {
+                format!("{}\nEdited {}", e.name, storage::ago_long(e.edited, tree.now))
+            });
         }
     }
     fn rename_field(&mut self, ui: &mut Ui, r: Rect, act: &mut Vec<Action>) {
@@ -1693,7 +1762,7 @@ impl App {
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let esc = ui.input(|i| i.key_pressed(Key::Escape));
         let resp = ui.put(
-            r.shrink2(vec2(5., 0.)),
+            r.shrink2(vec2(3., 0.)),
             TextEdit::singleline(&mut rename.text)
                 .id(id)
                 .frame(false)
@@ -1833,7 +1902,7 @@ impl App {
         }
         let list = Rect::from_min_max(area.min + vec2(0., 20.), area.max);
         ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
-            ScrollArea::vertical()
+            let out = ScrollArea::vertical()
                 .id_salt("project-results")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -1892,6 +1961,7 @@ impl App {
                         }
                     }
                 });
+            edges(ui, &out);
         });
     }
     /// The active board's items with type filters.
@@ -1979,7 +2049,7 @@ impl App {
         }
         let filter = self.lib.filter;
         ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
-            ScrollArea::vertical()
+            let out = ScrollArea::vertical()
                 .id_salt(("items", self.data.library.id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -2026,6 +2096,13 @@ impl App {
                         if kind == Kind::Other {
                             tag = "Item".into();
                         }
+                        if kind == Kind::Sketch {
+                            tag.push_str(&match o.lines.len() {
+                                0 => "  ·  empty".to_string(),
+                                1 => "  ·  1 stroke".to_string(),
+                                s => format!("  ·  {s} strokes"),
+                            });
+                        }
                         if kind == Kind::Agent {
                             tag.push_str(if live { "  ·  live" } else { "  ·  stopped" });
                         }
@@ -2054,9 +2131,10 @@ impl App {
                         {
                             act.push(Action::Review(o.id));
                         }
-                        resp.on_hover_text(format!("{}  #{}", title(o), o.id));
+                        resp.on_hover_text(title(o));
                     }
                 });
+            edges(ui, &out);
         });
     }
     /// Context menu and delete confirmation for the row or control it belongs to.
@@ -2280,7 +2358,7 @@ impl App {
 }
 
 impl App {
-    /// Capture modes `library`, `search`, `rename` and `export`: a realistic library with
+    /// Capture modes `library`, `search`, `rename`, `trash` and `export`: a realistic library with
     /// nested folders, recent edits, live sessions and a trash. Capture modes never save.
     pub fn sample_library(&mut self, ctx: &Context) {
         let root = crate::terminal::root();
@@ -2304,7 +2382,7 @@ impl App {
         l.folders = ["Personal", "Work", "Work/Client A", "Work/Client A/Sprint 12", "Research", "Archive"]
             .map(String::from)
             .to_vec();
-        l.closed = vec!["Archive".into()];
+        l.closed = vec!["Archive".into(), "Research".into()];
         (l.group, l.project, l.id, l.edited, l.order) = ("Work/Client A".into(), "Navigation study".into(), 1, now - 40, 0);
         l.others = vec![
             page(2, "Personal", "Sketchbook", 2 * d + h, 0),
@@ -2386,6 +2464,13 @@ impl App {
                 self.terms.insert(id, t);
             }
         }
+        // Captures render faster than PowerShell starts: wait for the shell's output.
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 10
+            && self.terms.get(&4).is_some_and(|t| !t.visible_text().contains("Build passed in"))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         match self.shot.as_str() {
             "library" => {
                 self.lib.trash_open = true;
@@ -2395,6 +2480,12 @@ impl App {
             "search" => {
                 self.lib.query = "in".into();
                 self.lib.find = true;
+            }
+            "trash" => {
+                self.data.library.closed = vec!["Archive".into(), "Research".into(), "Work".into()];
+                self.lib.trash_open = true;
+                self.lib.menus += 1;
+                self.lib.menu = Some(Menu { target: Target::Trash(21), at: None, confirm: true, serial: self.lib.menus, born: false });
             }
             "rename" => {
                 self.start_rename(Target::Folder("Work/Client A/Sprint 12".into()));
