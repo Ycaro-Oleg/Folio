@@ -1180,6 +1180,7 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
         }
         // Text: one galley per row for cells that share the grid width, the rest one by one.
         let mut job = LayoutJob::default();
+        let mut under: Vec<(u16, f32, Color32)> = vec![];
         let mut job_col: Option<u16> = None;
         let mut gap = 0usize;
         let flush = |job: &mut LayoutJob, at: &mut Option<u16>| {
@@ -1206,13 +1207,12 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
                 font_id: if c.bold() { m.bold.clone() } else { m.regular.clone() },
                 color: fg,
                 italics: c.italic(),
-                underline: if c.underline() {
-                    Stroke::new((m.h / 14.).max(1.), fg)
-                } else {
-                    Stroke::NONE
-                },
                 ..Default::default()
             };
+            if c.underline() {
+                let span = if c.is_wide() { 2. } else { 1. };
+                under.push((col, span, fg));
+            }
             if joins_run(&text) && !c.is_wide() {
                 if job_col.is_none() {
                     job_col = Some(col);
@@ -1232,15 +1232,16 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
                 let span = if c.is_wide() { 2. } else { 1. };
                 let center = pos2(m.origin.x + (col as f32 + span / 2.) * m.w, y + m.h / 2.);
                 p.text(center, Align2::CENTER_CENTER, &text, format.font_id.clone(), fg);
-                if c.underline() {
-                    p.line_segment(
-                        [pos2(center.x - span * m.w / 2., y + m.h - 1.), pos2(center.x + span * m.w / 2., y + m.h - 1.)],
-                        (1., fg),
-                    );
-                }
             }
         }
         flush(&mut job, &mut job_col);
+        // Underlines sit just under the glyphs, inside the cell, at any zoom.
+        let line = (m.h / 14.).max(1.);
+        let uy = y + m.h - line * 0.5 - (m.h * 0.08).max(1.);
+        for (col, span, fg) in under.drain(..) {
+            let x = m.origin.x + col as f32 * m.w;
+            p.line_segment([pos2(x, uy), pos2(x + span * m.w, uy)], (line, fg));
+        }
         if cursor != Cursor::None && cursor_at.0 == row && cursor_at.1 < cols {
             let cell = Rect::from_min_size(
                 pos2(m.origin.x + cursor_at.1 as f32 * m.w, y),
@@ -1465,6 +1466,100 @@ mod tests {
         assert!(asks_for_input("1. Yes, allow Codex to work in this folder\nPress enter to continue"));
         assert!(!asks_for_input("> \n? for shortcuts"));
     }
+}
+/// One egui pass over a pane, routing keyboard events like the board does.
+#[cfg(test)]
+fn pane_frame(ctx: &Context, mut t: Option<&mut Terminal>, events: Vec<Event>) -> (PaneEvents, FullOutput) {
+    let mut ev = PaneEvents::default();
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 500.))),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let p = ui.painter().clone();
+                let body = Rect::from_min_size(pos2(20., 20.), vec2(640., 360.));
+                ev = pane(ui, &p, t.as_deref_mut(), 7, body, 1., 1., true, true);
+            });
+            if let Some(t) = t.as_deref() {
+                if !t.ended {
+                    t.keyboard(ctx).unwrap();
+                }
+            }
+        },
+    );
+    (ev, out)
+}
+#[cfg(test)]
+#[test]
+fn pane_selects_copies_and_restarts() {
+    let ctx = Context::default();
+    let mut f = FontDefinitions::default();
+    for name in ["bold", "lucide"] {
+        f.families.insert(FontFamily::Name(name.into()), f.families[&FontFamily::Proportional].clone());
+    }
+    ctx.set_fonts(f);
+    let mut t = Terminal::open(3, Path::new(root()), ctx.clone(), false, "").unwrap();
+    // The first passes size the session to the pane.
+    for _ in 0..3 {
+        pane_frame(&ctx, Some(&mut t), vec![]);
+    }
+    let (rows, cols) = t.size;
+    assert!(rows >= 18 && cols >= 70, "{rows}x{cols}");
+    t.send(b"Write-Output folio-select-test\r").unwrap();
+    let row = (0..60)
+        .find_map(|_| {
+            thread::sleep(std::time::Duration::from_millis(150));
+            let p = t.parser.lock().unwrap();
+            let found = p.screen().rows(0, cols).position(|l| l.trim() == "folio-select-test");
+            found
+        })
+        .expect("command output");
+    // Drag across the output word, as a person would with the mouse.
+    let unit = ctx.fonts(|f| f.glyph_width(&FontId::monospace(13.), 'M'));
+    let y = 31. + row as f32 * 16. + 8.;
+    let (a, b) = (pos2(31. + unit * 0.4, y), pos2(31. + unit * 16.6, y));
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    pane_frame(&ctx, Some(&mut t), vec![Event::PointerMoved(a)]);
+    pane_frame(&ctx, Some(&mut t), vec![press(a, true)]);
+    pane_frame(&ctx, Some(&mut t), vec![Event::PointerMoved(a + vec2(unit * 6., 0.))]);
+    pane_frame(&ctx, Some(&mut t), vec![Event::PointerMoved(b)]);
+    pane_frame(&ctx, Some(&mut t), vec![press(b, false)]);
+    assert_eq!(t.selected_text().as_deref(), Some("folio-select-test"));
+    // Ctrl+Shift+C arrives as Copy and puts the selection on the clipboard.
+    let (_, out) = pane_frame(&ctx, Some(&mut t), vec![Event::Copy]);
+    assert!(out
+        .platform_output
+        .commands
+        .contains(&OutputCommand::CopyText("folio-select-test".into())));
+    assert!(t.selected_text().is_none(), "copying clears the selection");
+    // An exited session offers Restart session in the pane.
+    t.send(b"exit 3\r").unwrap();
+    for _ in 0..60 {
+        if matches!(t.status(), Status::Exited(_)) {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(t.status(), Status::Exited(Some(3)));
+    let button = pos2(660. - 1. - 170. + 78., 380. - 1. - 32.);
+    pane_frame(&ctx, Some(&mut t), vec![Event::PointerMoved(button)]);
+    pane_frame(&ctx, Some(&mut t), vec![press(button, true)]);
+    let (ev, _) = pane_frame(&ctx, Some(&mut t), vec![press(button, false)]);
+    assert!(ev.restart);
+    // Panes without a session in this run offer Start session at the center.
+    let center = pos2(340., 200. + 16.);
+    pane_frame(&ctx, None, vec![Event::PointerMoved(center)]);
+    pane_frame(&ctx, None, vec![press(center, true)]);
+    let (ev, _) = pane_frame(&ctx, None, vec![press(center, false)]);
+    assert!(ev.restart);
 }
 #[cfg(test)]
 #[test]

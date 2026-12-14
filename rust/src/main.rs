@@ -486,6 +486,9 @@ fn canvas_workflow() {
     app.choose_link(3);
     assert!(matches!(app.dialog, Some(Dialog::Send(1, 3))));
     app.send_image(1, 3, 0.).unwrap();
+    // The handoff is recorded and particles start along the link (agents feature).
+    assert_eq!(app.crew.handoffs.last().map(|h| (h.agent, h.outgoing, h.summary.as_str())), Some((3, false, "1 sketch")));
+    assert_eq!(app.crew.flows.len(), 1);
     std::thread::sleep(std::time::Duration::from_millis(400));
     app.terms[&3].send(b"\r").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(550));
@@ -494,6 +497,17 @@ fn canvas_workflow() {
     app.save_board();
     let restored: Book = serde_json::from_slice(&fs::read(&app.path).unwrap()).unwrap();
     assert_eq!(restored.links, vec![(1, 3)]);
+    // An agent board edit applies as one batch, shows the banner and undoes in one step.
+    let before = (app.data.items.len(), app.data.links.len());
+    let ops = serde_json::json!({"ops": [["note", "From the agent", 40, 40], ["link", -1, 3]]});
+    assert_eq!(app.request(&ctx, 3, &ops).unwrap()["ok"], 2);
+    assert_eq!((app.data.items.len(), app.data.links.len()), (before.0 + 1, before.1 + 1));
+    assert!(app.history.is_some() && app.crew.edit.is_some());
+    app.dirty = false;
+    frame(&mut app, vec![]);
+    app.undo_agent_edit(&ctx);
+    assert_eq!((app.data.items.len(), app.data.links.len()), before);
+    assert!(app.history.is_none() && app.crew.edit.is_none());
     let mut note = Item::new(4, NOTE, 0., 0., String::new());
     note.body = "Match navbar on every screen".into();
     app.data.items.push(note);
