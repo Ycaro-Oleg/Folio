@@ -235,6 +235,7 @@ fn main() -> eframe::Result {
                     | "agents-narrow"
                     | "agents-edit"
                     | "agents-roles"
+                    | "agents-relay"
                     | "crew"
                     | "picker-crew"
                     | "install"

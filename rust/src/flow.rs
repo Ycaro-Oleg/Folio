@@ -344,7 +344,7 @@ pub fn ago(unix: u64) -> String {
 }
 /// s shortened with an ellipsis to fit width points in ont.
 /// s shortened with an ellipsis to fit width points in font.
-fn fit(p: &Painter, s: &str, font: FontId, width: f32) -> String {
+pub(crate) fn fit(p: &Painter, s: &str, font: FontId, width: f32) -> String {
     let w = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
     if w(s) <= width {
         return s.to_string();

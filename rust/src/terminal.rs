@@ -807,7 +807,7 @@ impl Terminal {
                     ctx.request_repaint_after(Duration::from_millis(1100).saturating_sub(t.elapsed()));
                 }
                 let show = bar.hovered() || bar.dragged() || recent || offset > 0;
-                let a = ctx.animate_bool_with_time(bar.id.with("fade"), show, 0.16);
+                let a = crate::motion::fade(&ctx, bar.id.with("fade"), show, 0.16);
                 let span = rows as f32 / (rows as f32 + total as f32);
                 let thumb_h = (track.height() * span).max(18. * z).min(track.height());
                 let travel = track.height() - thumb_h;
@@ -833,7 +833,7 @@ impl Terminal {
                     let jump = ui
                         .interact(pill, Id::new(("term-live", id)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
-                    let hover = ctx.animate_bool_with_time(jump.id.with("h"), jump.hovered(), 0.11);
+                    let hover = crate::motion::fade(&ctx, jump.id.with("h"), jump.hovered(), 0.11);
                     p.rect_filled(pill, pill.height() / 2., Color32::from_rgb(58, 66, 58).gamma_multiply(0.92 + hover * 0.08));
                     p.rect_stroke(pill, pill.height() / 2., (1., Color32::from_white_alpha((40. + 50. * hover) as u8)), StrokeKind::Inside);
                     p.galley(pill.min + vec2(10. * z, 4. * z), g, FG);

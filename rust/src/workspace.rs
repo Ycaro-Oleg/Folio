@@ -471,7 +471,7 @@ fn crew_rows(ui: &mut Ui, r: Rect, members: &[crew::Member], ready: &[Found; 4])
         ui.interact(row, Id::new(("crew-row", i)), Sense::hover()).on_hover_text(tip);
     }
 }
-/// Terminal pane accents on Paper. Prefer [	int], which also follows Night paper.
+/// Terminal pane accents on Paper. Prefer [`tint`], which also follows Night paper.
 pub const TINT: [Color32; 5] = [
     GREEN,
     Color32::from_rgb(63, 108, 185),

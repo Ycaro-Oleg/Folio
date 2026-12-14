@@ -435,7 +435,7 @@ fn person(p: &Painter, at: Pos2, peer: &Peer, s: f32, pill: bool, room: f32) -> 
     let th = t();
     provider_tile(p, at + vec2(10. * s, 0.), 20. * s, peer.kind);
     let x = at.x + 26. * s;
-    let name = library::short(&peer.name, ((room / (7.4 * s)) as usize).clamp(3, 24));
+    let name = flow::fit(p, &peer.name, font(13.5 * s, true), room.max(24. * s));
     let r = label(p, pos2(x, at.y), Align2::LEFT_CENTER, &name, 13.5 * s, th.ink, true);
     let mut right = r.right();
     if let Some(role) = peer.role.as_ref().filter(|_| pill) {
@@ -458,25 +458,38 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
     let count = inbox.len();
     let ctx = ui.ctx().clone();
     let th = t();
-    let s = z;
+    // Readable at any zoom: the card never shrinks below 75 % with the board.
+    let s = z.clamp(0.75, 1.2);
     let pending = m.state == State::Pending;
     let editing = pending && crew.relay.draft.as_ref().is_some_and(|d| d.0 == m.id);
     let full = if editing {
-        196.
+        182.
     } else if pending {
-        160.
+        146.
     } else {
         58.
     } * s;
     let h = full.min(body.height() - 16. * s).max(10.);
-    let shown = crew.freeze.is_some() || motion::fade(&ctx, Id::new(("relay-card", m.id)), true, 0.2) >= 1.;
     let a = if crew.freeze.is_some() {
         1.
     } else {
         motion::fade(&ctx, Id::new(("relay-card", m.id)), true, 0.2)
     };
+    let shown = a >= 1.;
     let clip = p.clip_rect().intersect(body);
     if !clip.is_positive() {
+        return;
+    }
+    if body.width() < 250. * s || body.height() < full + 20. * s {
+        // Too small for the card: a notice that zooming in reveals the decision.
+        let text = if pending { "Message needs approval" } else { "Message on its way" };
+        let tint = if pending { th.warning } else { th.accent };
+        let w = measure(&ctx, text, 11.5 * s, true) + 34. * s;
+        let pill = Rect::from_center_size(pos2(body.center().x, body.bottom() - 22. * s), vec2(w, 24. * s));
+        let p = p.with_clip_rect(clip);
+        p.rect(pill, 12. * s, th.raised, Stroke::new(1.5 * s, tint), StrokeKind::Inside);
+        icon(&p, pill.left_center() + vec2(14. * s, 0.), if pending { "mail" } else { "send-horizontal" }, 12. * s, tint);
+        label(&p, pill.left_center() + vec2(25. * s, 0.), Align2::LEFT_CENTER, text, 11.5 * s, th.ink, true);
         return;
     }
     // The card slides up out of the bottom edge of the pane.
@@ -490,6 +503,21 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
         // The card takes the pointer from the terminal underneath.
         ui.interact(rect, Id::new(("relay-card-bg", to)), Sense::click_and_drag());
         let p = ui.painter().clone();
+        // A scrim fades the screen out above the card, so no half-covered line peeks out.
+        let dark = crate::terminal::DARK;
+        let band = 22. * s * a;
+        let under = Rect::from_min_max(pos2(body.left() + 1., rect.top() + 8. * s), body.right_bottom() - vec2(1., 1.));
+        if under.is_positive() {
+            let top = Rect::from_min_max(pos2(under.left(), under.top() - band), under.right_top());
+            let mut mesh = epaint::Mesh::default();
+            for (pos, alpha) in [(top.left_top(), 0.), (top.right_top(), 0.), (top.left_bottom(), a), (top.right_bottom(), a)] {
+                mesh.colored_vertex(pos, fade(dark, alpha));
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(1, 3, 2);
+            p.add(mesh);
+            p.rect_filled(under, CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 }, fade(dark, a));
+        }
         elevated(&p, rect, rad, th.raised, th.line_soft, 2);
         let x0 = rect.left() + 14. * s;
         let x1 = rect.right() - 14. * s;
@@ -500,14 +528,18 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
         }
         // Who is talking to whom, and that it needs the user.
         let ry = rect.top() + 22. * s;
-        let chip = if count > 1 {
+        let tight = w < 330. * s;
+        let chip = if tight {
+            // Narrow card: the names need the room; the amber dot and button carry the ask.
+            String::new()
+        } else if count > 1 {
             format!("1 of {count} · Needs approval")
         } else if m.paused {
             "Auto-approve paused · Needs approval".into()
         } else {
             "Needs approval".into()
         };
-        let chip_w = measure(&ctx, &chip, 11. * s, true) + 26. * s;
+        let chip_w = if tight { 20. * s } else { measure(&ctx, &chip, 11. * s, true) + 26. * s };
         let chip_r = Rect::from_min_size(pos2(x1 - chip_w, ry - 10. * s), vec2(chip_w, 20. * s));
         let room = w - chip_w - 12. * s;
         let pills = room > 330. * s;
@@ -516,8 +548,14 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
         icon(&p, pos2(mid + 15. * s, ry), "arrow-right", 14. * s, th.muted);
         person(&p, pos2(mid + 30. * s, ry), &m.to, s, pills, half);
         p.rect_filled(chip_r, 10. * s, th.warning_soft);
-        p.circle_filled(chip_r.left_center() + vec2(11. * s, 0.), 3.2 * s, th.warning);
-        label(&p, chip_r.left_center() + vec2(19. * s, 0.), Align2::LEFT_CENTER, &chip, 11. * s, th.warning, true);
+        if tight {
+            p.circle_filled(chip_r.center(), 3.6 * s, th.warning);
+            let why = if count > 1 { format!("Needs approval · 1 of {count}") } else { "Needs approval".into() };
+            ui.interact(chip_r, Id::new(("relay-chip", m.id)), Sense::hover()).on_hover_text(why);
+        } else {
+            p.circle_filled(chip_r.left_center() + vec2(11. * s, 0.), 3.2 * s, th.warning);
+            label(&p, chip_r.left_center() + vec2(19. * s, 0.), Align2::LEFT_CENTER, &chip, 11. * s, th.warning, true);
+        }
         // The message itself.
         let box_h = if editing { 88. } else { 52. } * s;
         let mbox = Rect::from_min_size(pos2(x0, rect.top() + 40. * s), vec2(w, box_h));
@@ -588,11 +626,11 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
         x -= side_w + 6. * s;
         let second = Rect::from_min_size(pos2(x, fy - bh / 2.), vec2(side_w, bh));
         let (edit_clicked, cancel_edit) = if editing {
-            let c = Btn::new(if compact { "undo-2" } else { "" }, if compact { "" } else { "Cancel" })
+            let c = Btn::new("undo-2", if compact { "" } else { "Revert" })
                 .tone(Tone::Ghost)
                 .radius((9. * s) as u8)
                 .sizes(14. * s, 13. * s)
-                .tip("Keep the original text")
+                .tip("Back to the original text")
                 .id(("relay-cancel-edit", m.id))
                 .show(ui, second)
                 .clicked();
@@ -623,6 +661,8 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
             "Auto-approve this link"
         } else if sw_w > 120. * s {
             "Auto-approve"
+        } else if sw_w > 64. * s {
+            "Auto"
         } else {
             ""
         };
@@ -677,7 +717,7 @@ fn held(ui: &mut Ui, p: &Painter, rect: Rect, s: f32, crew: &mut Crew, m: &Messa
     } else if m.auto {
         let g = crew.relay.grant(m.from.id, m.to.id);
         let left = if g.on { AUTO_TURNS - g.used } else { 0 };
-        format!("Auto-approved · {left} left on this link")
+        format!("Auto-approved · {left} left")
     } else {
         "Approved".into()
     };
@@ -685,31 +725,38 @@ fn held(ui: &mut Ui, p: &Painter, rect: Rect, s: f32, crew: &mut Crew, m: &Messa
         "Enter follows when the echo settles".to_string()
     } else {
         match status {
-            Some(Status::Working) => format!("Waits until {} finishes", m.to.name),
-            Some(Status::Waiting) => format!("{} is asking you something first", m.to.name),
-            Some(Status::Starting) => format!("Waits until {} has started", m.to.name),
-            _ => format!("Types into {} when it is ready", m.to.name),
+            Some(Status::Working) => format!("Sends when {} is done", m.to.name),
+            Some(Status::Waiting) => format!("Sends after you answer {}", m.to.name),
+            Some(Status::Starting) => format!("Sends when {} has started", m.to.name),
+            _ => format!("Sends when {} is ready", m.to.name),
         }
     };
-    let buttons = if typing { 0. } else { 196. * s };
-    let room = rect.right() - 14. * s - buttons - tx;
-    let chars = ((room / (6.6 * s)) as usize).max(6);
-    label(p, pos2(tx, cy - 8. * s), Align2::LEFT_CENTER, &library::short(&title, chars), 13. * s, th.ink, true);
-    label(p, pos2(tx, cy + 9. * s), Align2::LEFT_CENTER, &library::short(&detail, chars), 12. * s, th.muted, false);
+    let buttons = if typing { 0. } else { 178. * s };
+    let room = (rect.right() - 14. * s - buttons - tx).max(20.);
+    label(p, pos2(tx, cy - 8. * s), Align2::LEFT_CENTER, &flow::fit(p, &title, font(13. * s, true), room), 13. * s, th.ink, true);
+    label(p, pos2(tx, cy + 9. * s), Align2::LEFT_CENTER, &flow::fit(p, &detail, font(12. * s, false), room), 12. * s, th.muted, false);
+    // The message itself on hover.
+    let text_r = Rect::from_min_max(pos2(x0, rect.top()), pos2(tx + room, rect.bottom()));
+    let (who, text) = (format!("{} → {}", m.from.label(), m.to.label()), m.text.clone());
+    ui.interact(text_r, Id::new(("relay-held", m.id)), Sense::hover()).on_hover_ui(move |ui| {
+        ui.set_max_width(420.);
+        ui.label(RichText::new(who).strong().size(12.5));
+        ui.label(RichText::new(text).size(13.));
+    });
     if typing {
         return;
     }
     let bh = 30. * s;
-    let mut x = rect.right() - 14. * s - 96. * s;
+    let mut x = rect.right() - 14. * s - 94. * s;
     let now = Btn::new("send-horizontal", "Send now")
         .tone(Tone::Soft)
         .radius((9. * s) as u8)
         .sizes(13. * s, 13. * s)
         .tip(&format!("Type it into {} now, even if it looks busy", m.to.name))
         .id(("relay-now", m.id))
-        .show(ui, Rect::from_min_size(pos2(x, cy - bh / 2.), vec2(96. * s, bh)))
+        .show(ui, Rect::from_min_size(pos2(x, cy - bh / 2.), vec2(94. * s, bh)))
         .clicked();
-    x -= 94. * s;
+    x -= 80. * s;
     let (icon_name, text, tip) = if m.auto {
         ("zap-off", "Stop", "Cancel this message and stop auto-approving this link")
     } else {
@@ -721,7 +768,7 @@ fn held(ui: &mut Ui, p: &Painter, rect: Rect, s: f32, crew: &mut Crew, m: &Messa
         .sizes(13. * s, 13. * s)
         .tip(tip)
         .id(("relay-cancel", m.id))
-        .show(ui, Rect::from_min_size(pos2(x, cy - bh / 2.), vec2(88. * s, bh)))
+        .show(ui, Rect::from_min_size(pos2(x, cy - bh / 2.), vec2(76. * s, bh)))
         .clicked();
     if now {
         crew.relay.send_now(m.id);
@@ -736,32 +783,65 @@ fn held(ui: &mut Ui, p: &Painter, rect: Rect, s: f32, crew: &mut Crew, m: &Messa
     }
 }
 
-/// Marks links carrying messages that wait for the user (a mail badge at the middle of the
-/// link, pointing toward the receiver) and links with auto-approval on (a bolt).
+/// Marks links carrying messages: a solid amber mail badge while one waits for the user, an
+/// outlined send badge once approved, each with a chevron toward the receiver, and a bolt
+/// on directions with auto-approval on. With traffic both ways each badge sits nearer its
+/// sender, so the two never cover each other.
 pub fn link_badges(p: &Painter, crew: &Crew, rects: &HashMap<u64, Rect>, z: f32) {
     let th = t();
     let dot = z.max(0.7);
-    let mut seen: Vec<(u64, u64)> = vec![];
+    // (from, to), stored link, open messages, any waiting for the user.
+    let mut dirs: Vec<((u64, u64), (u64, u64), usize, bool)> = vec![];
     for m in crew.relay.queue.iter().filter(|m| m.state.open()) {
-        let (a, b) = m.link;
-        if seen.contains(&(m.from.id, m.to.id)) {
-            continue;
-        }
-        seen.push((m.from.id, m.to.id));
-        let (Some(&ra), Some(&rb)) = (rects.get(&a), rects.get(&b)) else { continue };
-        let along = |u: f32| if a == m.from.id { flow::curve(ra, rb, u) } else { flow::curve(rb, ra, u) };
         let pending = m.state == State::Pending;
+        match dirs.iter_mut().find(|d| d.0 == (m.from.id, m.to.id)) {
+            Some(d) => {
+                d.2 += 1;
+                d.3 |= pending;
+            }
+            None => dirs.push(((m.from.id, m.to.id), m.link, 1, pending)),
+        }
+    }
+    // Approved directions first, so the ones that need the user draw on top.
+    dirs.sort_by_key(|d| d.3);
+    let zaps: Vec<((u64, u64), (u64, u64))> = crew
+        .relay
+        .grants
+        .iter()
+        .filter(|(k, g)| g.on && !dirs.iter().any(|d| d.0 == **k))
+        .filter_map(|(&k, _)| crew.relay.queue.iter().rev().find(|m| (m.from.id, m.to.id) == k).map(|m| (k, m.link)))
+        .collect();
+    let busy_back = |(from, to): (u64, u64)| dirs.iter().any(|d| d.0 == (to, from)) || zaps.iter().any(|z| z.0 == (to, from));
+    // Point on the link at `u`, travelling from `from`.
+    let path = |from: u64, (a, b): (u64, u64)| -> Option<Box<dyn Fn(f32) -> Pos2>> {
+        let (&ra, &rb) = (rects.get(&a)?, rects.get(&b)?);
+        Some(if a == from { Box::new(move |u| flow::curve(ra, rb, u)) } else { Box::new(move |u| flow::curve(rb, ra, u)) })
+    };
+    for &((from, to), link) in &zaps {
+        let Some(along) = path(from, link) else { continue };
+        let mid = along(if busy_back((from, to)) { 0.28 } else { 0.5 });
+        let r = 11. * dot;
+        p.circle(mid, r, th.raised, Stroke::new(1.5 * dot, th.accent));
+        icon(p, mid, "zap", 12. * dot, th.accent);
+    }
+    for &((from, to), link, n, pending) in &dirs {
+        let Some(along) = path(from, link) else { continue };
         let tint = if pending { th.warning } else { th.accent };
         // Retrace the link toward the receiver in the badge color.
         let pts: Vec<Pos2> = (0..=36).map(|i| along(i as f32 / 36.)).collect();
-        p.add(Shape::line(pts, Stroke::new(3. * dot, fade(tint, 0.55))));
-        let mid = along(0.5);
-        let dir = (along(0.56) - along(0.44)).normalized();
-        let n = crew.relay.queue.iter().filter(|o| o.state.open() && o.from.id == m.from.id && o.to.id == m.to.id).count();
-        let r = 15. * dot;
+        p.add(Shape::line(pts, Stroke::new(2.5 * dot, fade(tint, 0.85))));
+        let u = if busy_back((from, to)) { 0.28 } else { 0.5 };
+        let mid = along(u);
+        let dir = (along(u + 0.06) - along(u - 0.06)).normalized();
+        let r = 16. * dot;
         p.add(shadow(1).as_shape(Rect::from_center_size(mid, vec2(2. * r, 2. * r)), r as u8));
-        p.circle(mid, r, th.raised, Stroke::new(2. * dot, tint));
-        icon(p, mid, if pending { "mail" } else { "send-horizontal" }, 14. * dot, tint);
+        if pending {
+            p.circle(mid, r, tint, Stroke::new(2. * dot, th.raised));
+            icon(p, mid, "mail", 15. * dot, th.raised);
+        } else {
+            p.circle(mid, r, th.raised, Stroke::new(2. * dot, tint));
+            icon(p, mid, "send-horizontal", 14. * dot, tint);
+        }
         // A chevron just outside the badge shows which way the message travels.
         let tip = mid + dir * (r + 7. * dot);
         let side = dir.rot90() * 4.5 * dot;
@@ -772,25 +852,11 @@ pub fn link_badges(p: &Painter, crew: &Crew, rects: &HashMap<u64, Rect>, z: f32)
         ));
         if n > 1 {
             let c = mid + vec2(r * 0.75, -r * 0.75);
-            p.circle_filled(c, 7.5 * dot, tint);
+            p.circle(c, 7.5 * dot, th.ink, Stroke::new(1.5 * dot, th.raised));
             p.text(c, Align2::CENTER_CENTER, n.min(9).to_string(), font(9.5 * dot, true), th.raised);
         }
     }
-    for &(from, to) in crew.relay.grants.iter().filter(|(_, g)| g.on).map(|(k, _)| k) {
-        if seen.contains(&(from, to)) {
-            continue;
-        }
-        let Some(&(a, b)) = crew.relay.queue.iter().rev().find(|m| m.from.id == from && m.to.id == to).map(|m| &m.link) else {
-            continue;
-        };
-        let (Some(&ra), Some(&rb)) = (rects.get(&a), rects.get(&b)) else { continue };
-        let mid = flow::curve(ra, rb, 0.5);
-        let r = 11. * dot;
-        p.circle(mid, r, th.raised, Stroke::new(1.5 * dot, th.accent));
-        icon(p, mid, "zap", 12. * dot, th.accent);
-    }
 }
-
 impl App {
     /// A terminal as a message endpoint.
     fn peer(&self, id: u64) -> Peer {
@@ -912,7 +978,8 @@ impl App {
     }
     /// Types approved messages into their destinations and records deliveries.
     pub fn relay_tick(&mut self, ctx: &Context) {
-        if !self.crew.relay.in_flight() {
+        // Capture modes show messages but never type into a live session.
+        if !self.crew.relay.in_flight() || !self.shot.is_empty() {
             return;
         }
         let now = ctx.input(|i| i.time);

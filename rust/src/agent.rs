@@ -728,11 +728,8 @@ impl App {
             self.crew.edit = None;
         }
         let shown = self.history.is_some();
-        let a = ctx.animate_bool_with_time(
-            Id::new("edit-banner"),
-            shown,
-            if motion::reduced_motion(ctx) { 0. } else { 0.18 },
-        );
+        // Linear progress: the slide applies its own ease-out below.
+        let a = motion::linear(ctx, Id::new("edit-banner"), shown, 0.18);
         if !shown {
             return;
         }

@@ -739,7 +739,7 @@ pub fn plan(ready: &[Found; 4]) -> Vec<Member> {
     vec![member(Role::Planner, 0), member(Role::Builder, 1), member(Role::Reviewer, reviewer)]
 }
 /// Text of the shared brief note a new crew starts with.
-pub const BRIEF: &str = "Crew brief · write the goal here\n\nPlanner breaks it into steps and messages Builder.\nBuilder implements and messages Reviewer.\nReviewer checks the work and reports back.\nEvery message waits for your approval.";
+pub const BRIEF: &str = "Crew brief: write the goal here.\n\nPlanner splits it into steps for Builder.\nBuilder implements, then asks Reviewer.\nReviewer checks and reports back.\nYou approve every message between them.";
 /// Appearance and access for the panes of a new crew, from the picker.
 #[derive(Clone, Copy)]
 pub struct CrewLook {
@@ -830,7 +830,7 @@ impl App {
         let span = x - gap - left;
         let note_id = self.data.next;
         self.data.next += 1;
-        let (nw, nh) = (320., 176.);
+        let (nw, nh) = (380., 236.);
         // Centers further apart vertically than horizontally make every link leave the
         // note's bottom edge and enter a pane's top edge.
         let note_y = top + h / 2. - span.min(w + gap) - 40. - nh / 2.;
@@ -1127,21 +1127,34 @@ impl App {
         flow::start_context(&mut self.crew, &self.data, 3, t);
         // The Planner asks the Builder to start: the message waits for approval on the
         // Builder's pane. The capture never approves it, so nothing is typed.
-        if matches!(self.shot.as_str(), "agents" | "agents-narrow") {
-            let from = crate::relay::Peer { id: 3, kind: 0, name: "Claude Code".into(), role: Some(Role::Planner) };
-            let to = crate::relay::Peer { id: 4, kind: 1, name: "Codex".into(), role: Some(Role::Builder) };
+        let relay = matches!(self.shot.as_str(), "agents" | "agents-narrow" | "agents-relay");
+        if relay {
+            let planner = crate::relay::Peer { id: 3, kind: 0, name: "Claude Code".into(), role: Some(Role::Planner) };
+            let builder = crate::relay::Peer { id: 4, kind: 1, name: "Codex".into(), role: Some(Role::Builder) };
             let text = "Plan is ready. Implement screen 1 (Welcome) first: hero, two CTAs, keep the navbar from the reference sketch. Put it behind the onboarding_v2 flag and tell Reviewer when the tests pass.";
-            if let Err(e) = self.crew.relay.submit(from, to, (3, 4), text, t) {
-                self.notice = e;
+            match self.crew.relay.submit(planner.clone(), builder.clone(), (3, 4), text, t) {
+                // agents-relay: the user is editing that message, and the Builder's earlier
+                // question rides an auto-approved link, held while the Planner is busy.
+                Ok(id) if self.shot == "agents-relay" => {
+                    self.crew.relay.draft = Some((id, format!("{text}\nSkip the animation for now.")));
+                    self.crew.relay.set_auto(4, 3, true);
+                    let ask = "Does the Welcome screen keep the old footer links?";
+                    if let Err(e) = self.crew.relay.submit(builder, planner, (3, 4), ask, t) {
+                        self.notice = e;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => self.notice = e,
             }
         } else {
             flow::start_context(&mut self.crew, &self.data, 4, t);
         }
-        self.crew.popover = Some(match self.shot.as_str() {
-            "agents-roles" => (3, Pop::Roles),
-            "agents" | "agents-narrow" => (3, Pop::Handoffs),
-            _ => (4, Pop::Handoffs),
-        });
+        self.crew.popover = match self.shot.as_str() {
+            "agents-roles" => Some((3, Pop::Roles)),
+            "agents-relay" => None,
+            "agents" | "agents-narrow" => Some((3, Pop::Handoffs)),
+            _ => Some((4, Pop::Handoffs)),
+        };
         self.focus = Some(4);
         self.fit(ctx.screen_rect());
     }
