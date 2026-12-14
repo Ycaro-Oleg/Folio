@@ -213,6 +213,7 @@ fn main() -> eframe::Result {
                     | "settings"
                     | "dialog"
                     | "hover"
+                    | "tools"
             )
         })
         .unwrap_or_default();

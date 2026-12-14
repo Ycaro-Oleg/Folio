@@ -309,15 +309,21 @@ impl App {
             self.ux.save();
         }
     }
-    /// Scripted pointer for the `hover` capture: rests on the Pen tool so the dock's hover
-    /// state and tooltip (name, hint, shortcut) show up in the screenshot.
+    /// Scripted pointer for captures: `hover` rests on the Pen tool (dock hover state and
+    /// tooltip), `tools` on the theme toggle while the Pen tool's mode chip shows.
     pub(crate) fn capture_input(&mut self, raw: &mut RawInput) {
-        if self.shot != "hover" || self.frames < 30 {
+        if self.frames < 30 {
             return;
         }
         let Some(r) = raw.screen_rect else { return };
-        if let Some(cell) = self.dock_cell(r, "Pen") {
-            raw.events.push(Event::PointerMoved(cell.center()));
+        let at = match self.shot.as_str() {
+            "hover" => self.dock_cell(r, "Pen").map(|c| c.center()),
+            // The theme toggle in the top bar (see chrome::top_bar).
+            "tools" => Some(rr(r.width() - 239., 11., 36., 36.).center()),
+            _ => None,
+        };
+        if let Some(at) = at {
+            raw.events.push(Event::PointerMoved(at));
         }
     }
     /// Scripted states for capture modes (see main()).
@@ -339,6 +345,7 @@ impl App {
                 self.ux.palette.sel = 1;
             }
             ("help", 40) => self.ux.help = true,
+            ("tools", 10) => self.tool = 1,
             ("settings", 40) => {
                 self.ux.settings = true;
                 self.ux.settings_anchor = Some(rr(r.width() - 199., 11., 36., 36.));
