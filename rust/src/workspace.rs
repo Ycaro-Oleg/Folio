@@ -843,6 +843,31 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn crew_tile_switches_the_picker_to_the_template() {
+        let ctx = Context::default();
+        let mut app = crate::test_app(&ctx);
+        app.open_setup(false);
+        let r = rr(0., 0., 1220., 770.);
+        let click = |app: &mut App, pos: Pos2| {
+            for _ in 0..2 {
+                crate::test_frame(&ctx, app, r, vec![]);
+            }
+            for pressed in [true, false] {
+                let button = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+                crate::test_frame(&ctx, app, r, vec![Event::PointerMoved(pos), button]);
+            }
+        };
+        // The modal is 500 wide and centered: tiles start at x 376, 94 apart, at y 193..254.
+        click(&mut app, pos2(797., 224.));
+        assert_eq!(app.chosen, CREW);
+        assert_eq!(app.dialog, Some(Dialog::Add));
+        click(&mut app, pos2(421., 224.));
+        assert_eq!(app.chosen, 0);
+        // The template follows readiness: with no CLI installed every role is skipped.
+        let missing = [Found::Missing, Found::Missing, Found::Missing, Found::Missing];
+        assert!(crew::plan(&missing).iter().all(|m| m.skip.is_some()));
+    }
+    #[test]
     fn targets_roundtrip() {
         let unc_path = unc("Ubuntu-24.04", "/home/dev/Project Files");
         let (d, p) = split(&unc_path).unwrap();

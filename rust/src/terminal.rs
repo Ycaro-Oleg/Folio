@@ -1447,22 +1447,26 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
         p.text(text_at + vec2(0., 12. * s), Align2::CENTER_CENTER, detail, FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
     }
     if !resume {
-        return (dark_button(ui, p, button, icon, label, Id::new(("term-restart", id)), s), false);
+        return (dark_button(ui, p, button, icon, label, Id::new(("term-restart", id)), s).clicked(), false);
     }
-    let fresh = dark_ghost(ui, p, second, "plus", new_label, Id::new(("term-new", id)), s);
-    let cont = dark_button(ui, p, button, "history", go_label, Id::new(("term-continue", id)), s);
+    let fresh = dark_ghost(ui, p, second, "plus", new_label, Id::new(("term-new", id)), s)
+        .on_hover_text("Start a fresh conversation in this pane")
+        .clicked();
+    let cont = dark_button(ui, p, button, "history", go_label, Id::new(("term-continue", id)), s)
+        .on_hover_text("Pick up this pane's last conversation where it left off")
+        .clicked();
     (fresh || cont, cont)
 }
 /// A button for the dark terminal surface with hover, press and focus feedback.
-pub fn dark_button(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32) -> bool {
+pub fn dark_button(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32) -> Response {
     dark_tone(ui, p, r, icon, label, id, s, true)
 }
 /// The quieter choice beside [`dark_button`]: an outline that fills on hover.
-pub fn dark_ghost(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32) -> bool {
+pub fn dark_ghost(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32) -> Response {
     dark_tone(ui, p, r, icon, label, id, s, false)
 }
 #[allow(clippy::too_many_arguments)]
-fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32, primary: bool) -> bool {
+fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id, s: f32, primary: bool) -> Response {
     let res = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -1487,7 +1491,7 @@ fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id,
     let x = r.center().x - (w + 22. * s) / 2.;
     crate::theme::icon(p, pos2(x + 8. * s, r.center().y), icon, 15. * s, ink);
     p.text(pos2(x + 22. * s, r.center().y), Align2::LEFT_CENTER, label, FontId::new(14. * s, FontFamily::Name("bold".into())), ink);
-    res.clicked()
+    res
 }
 #[cfg(test)]
 mod tests {

@@ -145,13 +145,22 @@ fn watch(dir: &Path, stop: &AtomicBool, ready: &AtomicBool, ctx: &Context) {
     let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME) };
     if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
         check();
+        let mut quiet = 0u32;
         while !stop.load(Ordering::Acquire) {
             // SAFETY: `handle` is a live change notification handle until closed below.
             if unsafe { WaitForSingleObject(handle, 250) } == WAIT_OBJECT_0 {
+                quiet = 0;
                 check();
                 // SAFETY: re-arms the same live handle.
                 if unsafe { FindNextChangeNotification(handle) } == 0 {
                     break;
+                }
+            } else {
+                // A look every second in case a write arrived without a notification
+                // (network or WSL mounts can drop them).
+                quiet += 1;
+                if quiet % 4 == 0 {
+                    check();
                 }
             }
         }
@@ -949,6 +958,9 @@ mod tests {
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"canvas","arguments":{"ops":[["note","Hello board",40,40],["link",-1,10]]}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"canvas","arguments":{"ops":[["remove",11]]}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"canvas","arguments":{"ops":"nope"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"terminals","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"message","arguments":{"to":11}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"shell","arguments":{}}}),
         ];
         let mut replies = HashMap::new();
         for call in calls {
@@ -957,7 +969,12 @@ mod tests {
             let start = std::time::Instant::now();
             while !replies.contains_key(&id) && start.elapsed() < Duration::from_secs(15) {
                 if let Some(p) = b.next() {
-                    answer(&p, &items, &links);
+                    // Each request names its tool; the messaging tools get a stand-in answer.
+                    match read_request(&p).ok().and_then(|v| v["tool"].as_str().map(String::from)).as_deref() {
+                        Some("terminals") => respond(&p, &json!({"you": 10, "terminals": [[11, "Codex", "Codex", "Builder", "Idle", "you → them"]], "outbox": []})),
+                        Some("canvas") => answer(&p, &items, &links),
+                        other => respond(&p, &json!({"error": format!("unexpected tool {other:?}")})),
+                    }
                 }
                 while let Ok(line) = rx.try_recv() {
                     let v: Value = serde_json::from_str(&line).unwrap();
@@ -968,7 +985,8 @@ mod tests {
         }
         let _ = child.kill();
         assert_eq!(replies[&1]["result"]["serverInfo"]["name"], "folio");
-        assert_eq!(replies[&2]["result"]["tools"][0]["name"], "canvas");
+        let names: Vec<_> = replies[&2]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["canvas", "terminals", "message"]);
         let ok = &replies[&3]["result"];
         assert_eq!(ok["isError"], false, "{ok}");
         assert!(ok["content"][0]["text"].as_str().unwrap().contains("1 note added · 1 link"));
@@ -976,5 +994,11 @@ mod tests {
         assert_eq!(bad["isError"], true);
         assert!(bad["content"][0]["text"].as_str().unwrap().contains("op 1 (remove)"));
         assert_eq!(replies[&5]["result"]["isError"], true);
+        let list = &replies[&6]["result"];
+        assert_eq!(list["isError"], false, "{list}");
+        assert!(list["content"][0]["text"].as_str().unwrap().contains("Builder"));
+        // A message without text is refused before it reaches Folio; unknown tools are errors.
+        assert!(replies[&7]["result"]["content"][0]["text"].as_str().unwrap().contains("needs to"));
+        assert_eq!(replies[&8]["error"]["code"], -32602);
     }
 }
