@@ -63,6 +63,11 @@ pub(crate) const PANEL_W: f32 = 200.;
 
 impl App {
     /// Icon, tooltip and active state of each dock button.
+    /// Spacing of dock buttons: 44 px, tightening in narrow windows so the dock fits.
+    pub(crate) fn dock_step(&self, r: Rect) -> f32 {
+        let room = self.viewport(r).width() - 24. - 128.;
+        (room / DOCK.len() as f32).clamp(34., 44.)
+    }
     pub(crate) fn dock_items(&self) -> Vec<(&'static str, &'static str, bool)> {
         DOCK.iter()
             .map(|&(ic, tip, act)| match act {
@@ -618,7 +623,7 @@ impl App {
                     if ic == "square-dashed" {
                         // Tinted fill: a light wash inside an outline.
                         let sq = Rect::from_center_size(inner.center(), vec2(13., 13.));
-                        p.rect(sq, 3, shapes::mix(CARD, ink::ink(pen), 0.3), Stroke::new(1.6_f32, fg), StrokeKind::Middle);
+                        p.rect(sq, 3, shapes::mix(CARD, ink::light(pen), 0.45), Stroke::new(1.6_f32, fg), StrokeKind::Middle);
                     } else if ic == "square-round-corner" {
                         let sq = Rect::from_center_size(inner.center(), vec2(13., 13.));
                         p.rect(sq, 3, if on { CARD } else { ink::ink(pen) }, Stroke::new(1.6_f32, fg), StrokeKind::Middle);

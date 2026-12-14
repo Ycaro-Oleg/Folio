@@ -130,9 +130,28 @@ impl App {
         self.notice.clear();
         self.tool = 0;
         self.ed.gesture = Gesture::Idle;
-        self.ed.editing = None;
+        self.end_edit();
         self.ed.erasing.clear();
         self.ed.guides.clear();
+    }
+    /// Finish editing a label: trim it, and drop a text label left empty.
+    pub(crate) fn end_edit(&mut self) {
+        let Some(id) = self.ed.editing.take() else {
+            return;
+        };
+        if let Some(i) = self.data.items.iter().position(|o| o.id == id) {
+            let o = &mut self.data.items[i];
+            let trimmed = o.body.trim_end();
+            if trimmed.len() != o.body.len() {
+                o.body = trimmed.to_string();
+            }
+            if o.kind == TEXT && o.body.trim().is_empty() {
+                self.data.items.remove(i);
+                self.data.links.retain(|(a, b)| *a != id && *b != id);
+                self.ed.selected.retain(|v| *v != id);
+            }
+            self.dirty = true;
+        }
     }
     pub(crate) fn add(&mut self, k: usize, ctx: &Context) -> Result<(), String> {
         let id = self.data.next;
@@ -201,11 +220,18 @@ impl App {
             .items
             .iter()
             .fold(Rect::NOTHING, |b, i| b.union(i.rect()));
-        self.ed.goal = Some(if b.is_positive() {
+        let goal = if b.is_positive() {
             self.framing(r, b, 1.1)
         } else {
             (Vec2::ZERO, 1.)
-        });
+        };
+        if self.frames == 0 {
+            // The first frame opens already framed instead of zooming in.
+            (self.pan, self.z) = goal;
+            self.ed.goal = None;
+        } else {
+            self.ed.goal = Some(goal);
+        }
     }
     /// Record an undo step when the board settles (see history.rs).
     fn track(&mut self, ctx: &Context, now: f64) {
@@ -438,7 +464,9 @@ impl App {
             self.ed.gesture = g;
             return;
         }
-        self.ed.guides.clear();
+        if !matches!(g, Gesture::Idle) {
+            self.ed.guides.clear();
+        }
         match g {
             Gesture::Draw { sheet, pts, pen } => self.commit_stroke(sheet, pts, pen, wp, now),
             Gesture::Erase { .. } => self.apply_erase(),
@@ -1111,17 +1139,8 @@ impl App {
                 self.dirty = true;
             }
         }
-        if let Some(id) = done_edit {
-            self.ed.editing = None;
-            if let Some(i) = self.data.items.iter().position(|o| o.id == id) {
-                let o = &mut self.data.items[i];
-                o.body = o.body.trim_end().to_string();
-                if o.kind == TEXT && o.body.trim().is_empty() {
-                    self.data.items.remove(i);
-                    self.data.links.retain(|(a, b)| *a != id && *b != id);
-                    self.ed.selected.retain(|v| *v != id);
-                }
-            }
+        if done_edit.is_some() {
+            self.end_edit();
         }
         if let Some(id) = chosen {
             if shift {

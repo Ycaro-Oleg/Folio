@@ -3,7 +3,7 @@ impl App {
     /// The floating tool dock at the bottom of the board.
     pub(crate) fn dock_rect(&self, r: Rect) -> Rect {
         let view = self.viewport(r);
-        let w = 128. + 44. * crate::tools::DOCK.len() as f32;
+        let w = 128. + self.dock_step(r) * crate::tools::DOCK.len() as f32;
         Rect::from_center_size(pos2(view.center().x, r.bottom() - 53.), vec2(w, 56.))
     }
     /// Top bar, zoom control, tool dock, undo banner and notices, drawn over the board.
@@ -91,14 +91,15 @@ impl App {
         }
         surface(&p, dock, 28, CARD, LINE);
         // Tools and actions live in tools.rs (DOCK); Fit is the zoom pill's percentage and Shift+1.
+        let step = self.dock_step(r);
         for (idx, (ic, tip, on)) in self.dock_items().into_iter().enumerate() {
             if btn(
                 ui,
                 rr(
-                    dock.left() + 9. + 44. * idx as f32,
-                    dock.top() + 8.,
-                    40.,
-                    40.,
+                    dock.left() + 9. + step * idx as f32,
+                    dock.center().y + 2. - step / 2.,
+                    step - 4.,
+                    step - 4.,
                 ),
                 ic,
                 "",

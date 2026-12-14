@@ -181,7 +181,7 @@ impl Item {
                 b.extend_with(Pos2::from(*pt));
             }
         }
-        if !b.is_positive() && b.min.x > b.max.x {
+        if b.min.x > b.max.x {
             return;
         }
         let pad = pad.max(PAD);

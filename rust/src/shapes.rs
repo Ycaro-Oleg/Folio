@@ -25,7 +25,8 @@ pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 fn fill_color(o: &Item) -> Option<Color32> {
     let c = ink::ink(o.pen);
     match o.fill {
-        1 => Some(mix(CARD, c, 0.15)),
+        // Tints come from the brighter highlighter hue, so they read as pastel, not grey.
+        1 => Some(mix(CARD, ink::light(o.pen), 0.3)),
         2 => Some(mix(c, CARD, 0.08)),
         _ => None,
     }
@@ -67,7 +68,8 @@ pub(crate) fn paint(p: &Painter, o: &Item, r: Rect, z: f32, fade: bool, editing:
         ELLIPSE => {
             let radius = r.size() * 0.5;
             if let Some(f) = fill_color(o) {
-                p.add(Shape::ellipse_filled(r.center(), radius, shade(f)));
+                // Reach under the outline so no paper shows between fill and stroke edges.
+                p.add(Shape::ellipse_filled(r.center(), radius + Vec2::splat(w * 0.3), shade(f)));
             }
             p.add(Shape::ellipse_stroke(r.center(), radius, Stroke::new(w, col)));
         }

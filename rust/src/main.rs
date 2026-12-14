@@ -13,6 +13,7 @@ mod history;
 mod ink;
 mod library;
 mod selection;
+mod scene;
 mod shapes;
 mod terminal;
 mod tools;
@@ -186,13 +187,13 @@ fn main() -> eframe::Result {
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle"
+                "paper" | "picker" | "shell" | "links" | "bundle" | "ink" | "narrow"
             )
         })
         .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1220., 770.])
+            .with_inner_size(if shot == "narrow" { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
@@ -321,6 +322,10 @@ fn main() -> eframe::Result {
                 if app.shot == "bundle" {
                     app.review(4);
                 }
+            }
+            if matches!(app.shot.as_str(), "ink" | "narrow") {
+                app.ink_scene();
+                app.data.library.hidden = app.shot == "ink";
             }
             if app.shot == "picker" {
                 if let Ok(raw) = fs::read(&app.path) {

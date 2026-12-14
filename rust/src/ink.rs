@@ -34,6 +34,11 @@ const MARK_ALPHA: u8 = 105;
 pub(crate) fn ink(pen: Pen) -> Color32 {
     INKS[(pen.color as usize).min(5)]
 }
+/// Bright, opaque version of an ink (the highlighter hue).
+pub(crate) fn light(pen: Pen) -> Color32 {
+    let [r, g, b] = MARKS[(pen.color as usize).min(5)];
+    Color32::from_rgb(r, g, b)
+}
 /// Paint color of a stroke (premultiplied; highlighters are translucent).
 pub(crate) fn color(pen: Pen) -> Color32 {
     if pen.marker {
