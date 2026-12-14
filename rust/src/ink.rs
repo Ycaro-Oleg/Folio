@@ -16,6 +16,16 @@ pub(crate) const INKS: [Color32; 6] = [
     Color32::from_rgb(44, 92, 152),
     Color32::from_rgb(130, 72, 138),
 ];
+/// The same inks on Night paper: graphite turns to chalk and the hues lift so every stroke
+/// keeps its contrast on the dark board.
+const NIGHT_INKS: [Color32; 6] = [
+    Color32::from_rgb(228, 222, 205),
+    Color32::from_rgb(240, 124, 100),
+    Color32::from_rgb(232, 178, 74),
+    Color32::from_rgb(112, 196, 148),
+    Color32::from_rgb(128, 168, 234),
+    Color32::from_rgb(200, 150, 214),
+];
 /// Highlighter versions of the inks, painted translucent.
 const MARKS: [[u8; 3]; 6] = [
     [150, 146, 128],
@@ -31,8 +41,18 @@ const PEN_SIZES: [f32; 3] = [1.8, 3.0, 5.6];
 const MARK_SIZES: [f32; 3] = [10., 17., 28.];
 const MARK_ALPHA: u8 = 105;
 
+/// Ink color for the board theme (`dark` is Night paper).
+pub(crate) fn ink_on(pen: Pen, dark: bool) -> Color32 {
+    let i = (pen.color as usize).min(5);
+    if dark {
+        NIGHT_INKS[i]
+    } else {
+        INKS[i]
+    }
+}
+/// Ink color on the active theme.
 pub(crate) fn ink(pen: Pen) -> Color32 {
-    INKS[(pen.color as usize).min(5)]
+    ink_on(pen, t().dark)
 }
 /// Bright, opaque version of an ink (the highlighter hue).
 pub(crate) fn light(pen: Pen) -> Color32 {
@@ -40,13 +60,17 @@ pub(crate) fn light(pen: Pen) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 /// Paint color of a stroke (premultiplied; highlighters are translucent).
-pub(crate) fn color(pen: Pen) -> Color32 {
+pub(crate) fn color_on(pen: Pen, dark: bool) -> Color32 {
     if pen.marker {
         let [r, g, b] = MARKS[(pen.color as usize).min(5)];
-        Color32::from_rgba_unmultiplied(r, g, b, MARK_ALPHA)
+        Color32::from_rgba_unmultiplied(r, g, b, if dark { MARK_ALPHA + 25 } else { MARK_ALPHA })
     } else {
-        ink(pen)
+        ink_on(pen, dark)
     }
+}
+/// Paint color of a stroke on the active theme.
+pub(crate) fn color(pen: Pen) -> Color32 {
+    color_on(pen, t().dark)
 }
 /// Largest half-width a stroke with this pen can reach.
 pub(crate) fn radius(pen: Pen) -> f32 {
@@ -324,7 +348,7 @@ pub(crate) fn faded(c: Color32) -> Color32 {
     if c.a() < 255 {
         return c.gamma_multiply(0.3);
     }
-    let p = CARD;
+    let p = t().paper;
     let mix = |a: u8, b: u8| (a as f32 * 0.28 + b as f32 * 0.72) as u8;
     Color32::from_rgb(mix(c.r(), p.r()), mix(c.g(), p.g()), mix(c.b(), p.b()))
 }
@@ -380,6 +404,7 @@ fn outline(s: &[(Pos2, f32)], scale: f32) -> Vec<Pos2> {
     poly.iter().map(|p| (p.to_vec2() * scale).to_pos2()).collect()
 }
 /// Rasterize an item's strokes into a pixmap whose origin is the item's drawing area.
+/// Always in the Paper inks: linked and exported images stay on Paper.
 pub(crate) fn raster(pix: &mut tiny_skia::Pixmap, o: &Item, scale: f32) {
     for markers in [true, false] {
         for (i, line) in o.lines.iter().enumerate() {
@@ -387,7 +412,7 @@ pub(crate) fn raster(pix: &mut tiny_skia::Pixmap, o: &Item, scale: f32) {
             if pen.marker != markers || line.is_empty() {
                 continue;
             }
-            let c = color(pen).to_srgba_unmultiplied();
+            let c = color_on(pen, false).to_srgba_unmultiplied();
             let mut paint = tiny_skia::Paint::default();
             paint.set_color_rgba8(c[0], c[1], c[2], c[3]);
             paint.anti_alias = true;

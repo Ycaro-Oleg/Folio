@@ -10,6 +10,8 @@ struct Rig {
     r: Rect,
     /// Modifier keys held during the next frames.
     mods: Modifiers,
+    /// Recolor legacy Paper colors after each frame, as the app does on Night paper.
+    night: bool,
 }
 impl Rig {
     fn new() -> Self {
@@ -33,10 +35,11 @@ impl Rig {
             app,
             r: rr(0., 0., 1220., 770.),
             mods: Modifiers::NONE,
+            night: false,
         }
     }
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-        let (app, r) = (&mut self.app, self.r);
+        let (app, r, night) = (&mut self.app, self.r, self.night);
         self.ctx.run(
             RawInput {
                 screen_rect: Some(r),
@@ -46,8 +49,15 @@ impl Rig {
             },
             |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| app.board(ui, r, ctx));
+                if night {
+                    theme::remap_legacy(ctx);
+                }
             },
         )
+    }
+    /// Click (press and release in place) at `at`.
+    fn click(&mut self, at: Pos2) {
+        self.drag(&[at]);
     }
     fn idle(&mut self, n: usize) {
         for _ in 0..n {
@@ -311,4 +321,277 @@ fn handles_endpoints_and_camera() {
     let b = t.app.data.items.iter().fold(Rect::NOTHING, |b, o| b.union(o.rect()));
     let (pan, z) = t.app.framing(t.r, b, 1.1);
     assert!((t.app.z - z).abs() < 1e-3 && (t.app.pan - pan).length() < 0.5);
+}
+
+/// Screen point on an item's outline: the middle of its bottom edge.
+fn bottom(t: &Rig, id: u64) -> Pos2 {
+    let r = t.item(id).rect();
+    t.at(r.center().x, r.bottom())
+}
+
+#[test]
+fn bound_arrows_follow_unbind_and_undo() {
+    let mut t = Rig::new();
+    t.idle(2);
+    t.key(Key::R, Modifiers::NONE);
+    t.drag(&[t.at(0., 0.), t.at(60., 40.), t.at(120., 80.)]);
+    let a = t.app.ed.selected[0];
+    t.key(Key::R, Modifiers::NONE);
+    t.drag(&[t.at(300., 0.), t.at(360., 40.), t.at(420., 80.)]);
+    let b = t.app.ed.selected[0];
+
+    // An arrow dragged from inside one rectangle to inside the other binds both ends and
+    // starts and stops just outside their edges.
+    t.key(Key::A, Modifiers::NONE);
+    t.press(&[t.at(60., 40.), t.at(200., 40.), t.at(360., 40.)]);
+    assert_eq!(t.app.ed.bind_hint.map(|h| h.0), Some(b), "target highlighted while dragging");
+    t.release(t.at(360., 40.));
+    let arrow = t.app.ed.selected[0];
+    let o = t.item(arrow);
+    assert_eq!(o.binds.map(|b| b.map(|b| b.to)), [Some(a), Some(b)]);
+    let [s, e] = o.ends();
+    assert!((s - pos2(128., 40.)).length() < 0.5 && (e - pos2(292., 40.)).length() < 0.5, "{s:?} {e:?}");
+    assert!(t.app.ed.bind_hint.is_none());
+
+    // Moving b drags the arrow's end along; a's end stays bound.
+    t.drag(&[bottom(&t, b), bottom(&t, b) + vec2(0., 100.), bottom(&t, b) + vec2(0., 200.)]);
+    assert_eq!(t.item(b).rect(), rr(300., 200., 120., 80.));
+    let [s2, e2] = t.item(arrow).ends();
+    let rb = t.item(b).rect();
+    assert!(rb.expand(9.).contains(e2) && !rb.contains(e2), "end follows b: {e2:?}");
+    assert!(t.item(a).rect().expand(9.).contains(s2), "start stays on a: {s2:?}");
+
+    // Undo puts b back and the arrow with it.
+    t.key(Key::Z, CMD);
+    assert_eq!(t.item(b).rect(), rr(300., 0., 120., 80.));
+    assert!((t.item(arrow).ends()[1] - pos2(292., 40.)).length() < 0.5);
+
+    // Dragging the end away into empty paper unbinds it there.
+    t.app.ed.selected = vec![arrow];
+    t.idle(2);
+    let end = t.at(292., 40.);
+    t.drag(&[end, end + vec2(0., 100.), t.at(250., 260.)]);
+    let o = t.item(arrow);
+    assert!(o.binds[1].is_none() && o.binds[0].is_some());
+    assert!((o.ends()[1] - pos2(250., 260.)).length() < 0.5);
+    // Dropping it back on b binds again.
+    let end = t.at(250., 260.);
+    t.drag(&[end, end + vec2(40., -100.), t.at(330., 50.)]);
+    assert_eq!(t.item(arrow).binds[1].map(|b| b.to), Some(b));
+
+    // Deleting a leaves the arrow with a free start where it was.
+    let start = t.item(arrow).ends()[0];
+    t.app.ed.selected = vec![a];
+    t.key(Key::Delete, Modifiers::NONE);
+    t.idle(1);
+    let o = t.item(arrow);
+    assert!(o.binds[0].is_none());
+    assert!((o.ends()[0] - start).length() < 0.5);
+    // ...and undo brings a back with the binding.
+    t.key(Key::Z, CMD);
+    assert_eq!(t.item(arrow).binds[0].map(|b| b.to), Some(a));
+}
+
+#[test]
+fn group_resize_align_distribute_lock() {
+    let mut t = Rig::new();
+    t.idle(2);
+    let mut ids = vec![];
+    for (x, y) in [(0., 0.), (200., 100.)] {
+        t.key(Key::R, Modifiers::NONE);
+        t.drag(&[t.at(x, y), t.at(x + 50., y + 25.), t.at(x + 100., y + 50.)]);
+        ids.push(t.app.ed.selected[0]);
+    }
+    let (a, b) = (ids[0], ids[1]);
+    t.drag(&[t.at(-40., -40.), t.at(100., 60.), t.at(330., 180.)]);
+    assert_eq!(t.app.ed.selected, vec![a, b]);
+
+    // The group frame is the union of the item frames (4 px) plus 5 px; dragging its
+    // bottom-right handle by its own size doubles everything from the top-left corner.
+    let se = t.at(309., 159.);
+    t.drag(&[se, se + vec2(150., 80.), se + vec2(318., 168.)]);
+    assert_eq!(t.item(a).rect(), rr(9., 9., 200., 100.));
+    assert_eq!(t.item(b).rect(), rr(409., 209., 200., 100.));
+    t.key(Key::Z, CMD);
+    assert_eq!(t.item(a).rect(), rr(0., 0., 100., 50.));
+    assert_eq!(t.item(b).rect(), rr(200., 100., 100., 50.));
+
+    // Alt+W aligns tops; Alt+D aligns right edges.
+    t.key(Key::W, Modifiers::ALT);
+    assert_eq!((t.item(a).y, t.item(b).y), (0., 0.));
+    t.key(Key::D, Modifiers::ALT);
+    assert_eq!((t.item(a).rect().right(), t.item(b).rect().right()), (300., 300.));
+    t.key(Key::Z, CMD);
+    t.key(Key::Z, CMD);
+    assert_eq!(t.item(b).rect(), rr(200., 100., 100., 50.));
+
+    // Distribute needs three: add one and spread them horizontally from the palette path.
+    t.key(Key::O, Modifiers::NONE);
+    t.drag(&[t.at(600., 0.), t.at(640., 30.), t.at(700., 50.)]);
+    let c = t.app.ed.selected[0];
+    t.app.ed.selected = vec![a, b, c];
+    assert!(t.app.arrange_commands().iter().any(|r| r.1 == "Distribute horizontally"));
+    t.app.arrange(tools::Arrange::Spread(true));
+    t.idle(2);
+    assert_eq!(t.item(b).x, 300., "equal 200 px gaps");
+
+    // Shift+L locks: the selection no longer moves, nudges or deletes.
+    t.key(Key::L, Modifiers::SHIFT);
+    assert!([a, b, c].iter().all(|id| t.item(*id).locked));
+    let before = t.app.data.items.clone();
+    t.drag(&[bottom(&t, a), bottom(&t, a) + vec2(30., 30.), bottom(&t, a) + vec2(60., 60.)]);
+    t.key(Key::ArrowRight, Modifiers::NONE);
+    t.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(t.app.data.items, before);
+    t.app.ed.selected = vec![a, b, c];
+    t.key(Key::L, Modifiers::SHIFT);
+    assert!(![a, b, c].iter().any(|id| t.item(*id).locked));
+}
+
+#[test]
+fn links_select_label_delete_undo() {
+    let mut t = Rig::new();
+    t.idle(2);
+    for (id, x) in [(1, -300.), (2, 180.)] {
+        let mut o = Item::new(id, RECT, x, -40., String::new());
+        (o.w, o.h) = (120., 80.);
+        t.app.data.items.push(o);
+    }
+    t.app.data.next = 3;
+    t.app.data.links = vec![(1, 2)];
+    t.idle(3);
+
+    // Hovering the link lights it up; clicking selects it (and clears item selection).
+    t.app.ed.selected = vec![1];
+    let mid = t.at(0., 0.);
+    t.frame(vec![Event::PointerMoved(mid)]);
+    t.frame(vec![Event::PointerMoved(mid)]);
+    assert_eq!(t.app.ed.hover_link, Some((1, 2)));
+    t.click(mid);
+    assert_eq!(t.app.ed.link, Some((1, 2)));
+    assert!(t.app.ed.selected.is_empty());
+
+    // Enter labels it; Enter again keeps the text.
+    t.key(Key::Enter, Modifiers::NONE);
+    assert!(t.app.ed.label.is_some());
+    t.idle(1);
+    t.frame(vec![Event::Text("uses".into())]);
+    t.key(Key::Enter, Modifiers::NONE);
+    t.idle(2);
+    assert!(t.app.ed.label.is_none());
+    assert_eq!(links::label_of(&t.app.data.items, (1, 2)), Some("uses"));
+
+    // Delete removes the selected link and its label; undo restores both.
+    t.key(Key::Delete, Modifiers::NONE);
+    assert!(t.app.data.links.is_empty());
+    assert_eq!(t.app.data.items.len(), 2, "items stay");
+    assert!(t.app.notice.starts_with("Link removed"));
+    assert_eq!(links::label_of(&t.app.data.items, (1, 2)), None);
+    t.key(Key::Z, CMD);
+    assert_eq!(t.app.data.links, vec![(1, 2)]);
+    assert_eq!(links::label_of(&t.app.data.items, (1, 2)), Some("uses"));
+
+    // Escape clears the link selection.
+    t.click(mid);
+    assert_eq!(t.app.ed.link, Some((1, 2)));
+    t.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(t.app.ed.link, None);
+}
+
+/// Frame times on a large board: 2,000 shapes and 300 strokes of 200 points, tessellated
+/// like a real frame, zoomed out (hundreds visible) and at 100%, on Paper and Night.
+/// Run with `-- --nocapture large_board` to see the numbers.
+#[test]
+fn large_board_frame_times() {
+    use std::time::Instant;
+    let mut t = Rig::new();
+    let mut items = vec![];
+    let mut id = 0;
+    for i in 0..2000 {
+        id += 1;
+        let (col, row) = ((i % 50) as f32, (i / 50) as f32);
+        let kind = [RECT, ELLIPSE, RECT, ARROW][i % 4];
+        let mut o = Item::new(id, kind, col * 160. - 4000., row * 120. - 2400., String::new());
+        if kind == ARROW {
+            o.set_ends(pos2(o.x, o.y), pos2(o.x + 110., o.y + 70.));
+        } else {
+            (o.w, o.h) = (120., 80.);
+            o.fill = (i % 3) as u8;
+            if i % 3 == 0 {
+                o.body = format!("Step {i}");
+            }
+        }
+        o.pen.color = (i % 6) as u8;
+        items.push(o);
+    }
+    for k in 0..300 {
+        id += 1;
+        let mut o = Item::new(id, DRAWING, 0., 0., String::new());
+        let (x0, y0) = ((k % 20) as f32 * 400. - 4000., (k / 20) as f32 * 320. - 2400.);
+        let line: Vec<[f32; 2]> = (0..200)
+            .map(|j| {
+                let s = j as f32;
+                [x0 + s * 1.6, y0 + (s * 0.11 + k as f32).sin() * 40.]
+            })
+            .collect();
+        o.push_stroke(line, Pen { color: (k % 6) as u8, size: 1, marker: k % 7 == 0 });
+        o.wrap();
+        items.push(o);
+    }
+    t.app.data.next = id + 1;
+    let measure = |t: &mut Rig, n: u32| {
+        let at = t.at(0., 0.);
+        let start = Instant::now();
+        for i in 0..n {
+            // Moving the pointer keeps hover and hit testing honest.
+            let out = t.frame(vec![Event::PointerMoved(at + vec2(i as f32, 0.))]);
+            let _ = t.ctx.tessellate(out.shapes, out.pixels_per_point);
+        }
+        start.elapsed().as_secs_f64() * 1000. / n as f64
+    };
+    let mut report = vec![];
+    // Where the time goes when zoomed out: the paper alone, shapes alone, ink alone.
+    for (name, keep) in [("empty", 0), ("shapes only", 1), ("ink only", 2)] {
+        t.app.data.items = items.iter().filter(|o| keep == 1 && o.kind != DRAWING || keep == 2 && o.kind == DRAWING).cloned().collect();
+        t.app.z = 0.28;
+        t.idle(3);
+        report.push(format!("{name} zoomed out: {:.1} ms", measure(&mut t, 20)));
+    }
+    t.app.data.items = items;
+    for night in [false, true] {
+        theme::set_theme(if night { NIGHT } else { LIGHT });
+        t.night = night;
+        for (name, z) in [("zoomed out", 0.28), ("100%", 1.)] {
+            t.app.z = z;
+            t.app.pan = Vec2::ZERO;
+            t.idle(3);
+            let ms = measure(&mut t, 20);
+            report.push(format!("{} {name}: {ms:.1} ms/frame", if night { "Night" } else { "Paper" }));
+            assert!(ms < 400., "{name}: {ms:.1} ms per frame");
+        }
+    }
+    // Panning and zooming change the camera every frame.
+    theme::set_theme(LIGHT);
+    t.night = false;
+    for (name, step) in [("panning", (vec2(7., 3.), 1.)), ("zooming", (Vec2::ZERO, 1.02))] {
+        t.app.z = 0.28;
+        t.app.pan = Vec2::ZERO;
+        t.idle(3);
+        let start = Instant::now();
+        for _ in 0..20 {
+            t.app.pan += step.0;
+            t.app.z = (t.app.z * step.1).min(2.);
+            let out = t.frame(vec![]);
+            let _ = t.ctx.tessellate(out.shapes, out.pixels_per_point);
+        }
+        report.push(format!("Paper {name} zoomed out: {:.1} ms/frame", start.elapsed().as_secs_f64() * 1000. / 20.));
+    }
+    theme::set_theme(LIGHT);
+    // The undo snapshot check that runs on idle frames.
+    let start = Instant::now();
+    for _ in 0..20 {
+        t.app.ed.history.commit(&t.app.data);
+    }
+    report.push(format!("history check: {:.2} ms", start.elapsed().as_secs_f64() * 1000. / 20.));
+    eprintln!("large board ({} items): {}", t.app.data.items.len(), report.join(", "));
 }

@@ -16,6 +16,7 @@ mod help;
 mod history;
 mod ink;
 mod library;
+mod links;
 mod minimap;
 mod motion;
 mod palette;

@@ -4,7 +4,8 @@
 //! Pan with the Hand tool (H), by holding Space, or with the middle mouse button. The
 //! wheel zooms around the cursor; Shift+1 fits the board and Shift+2 the selection.
 use super::*;
-use selection::Gesture;
+use selection::{Align, Gesture};
+use theme::{Btn, Tone};
 
 pub(crate) const SELECT: usize = 0;
 pub(crate) const PEN: usize = 1;
@@ -41,6 +42,37 @@ const CLIP: &str = "folio-board:";
 /// Width of the floating style panel.
 pub(crate) const PANEL_W: f32 = 200.;
 
+/// Commands that arrange the selection, shared by the selection toolbar, the command
+/// palette and the keyboard (tldraw's Alt keys).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Arrange {
+    Align(Align),
+    /// Equal gaps; true for horizontal.
+    Spread(bool),
+    /// Lock or unlock the selection.
+    Lock,
+}
+pub(crate) struct ArrangeItem {
+    pub act: Arrange,
+    pub icon: &'static str,
+    pub name: &'static str,
+    pub key: &'static str,
+    /// Extra palette search words.
+    pub words: &'static str,
+}
+/// Toolbar order; separators fall between the groups of three, three and two.
+pub(crate) const ARRANGE: &[ArrangeItem] = &[
+    ArrangeItem { act: Arrange::Align(Align::Left), icon: "align-start-vertical", name: "Align left", key: "Alt+A", words: "arrange edges" },
+    ArrangeItem { act: Arrange::Align(Align::Center), icon: "align-center-vertical", name: "Align centers", key: "Alt+H", words: "arrange horizontal middle" },
+    ArrangeItem { act: Arrange::Align(Align::Right), icon: "align-end-vertical", name: "Align right", key: "Alt+D", words: "arrange edges" },
+    ArrangeItem { act: Arrange::Align(Align::Top), icon: "align-start-horizontal", name: "Align top", key: "Alt+W", words: "arrange edges" },
+    ArrangeItem { act: Arrange::Align(Align::Middle), icon: "align-center-horizontal", name: "Align middles", key: "Alt+V", words: "arrange vertical center" },
+    ArrangeItem { act: Arrange::Align(Align::Bottom), icon: "align-end-horizontal", name: "Align bottom", key: "Alt+S", words: "arrange edges" },
+    ArrangeItem { act: Arrange::Spread(true), icon: "align-horizontal-distribute-center", name: "Distribute horizontally", key: "Alt+Shift+H", words: "spread space evenly gaps" },
+    ArrangeItem { act: Arrange::Spread(false), icon: "align-vertical-distribute-center", name: "Distribute vertically", key: "Alt+Shift+V", words: "spread space evenly gaps" },
+    ArrangeItem { act: Arrange::Lock, icon: "lock", name: "Lock", key: "Shift+L", words: "pin freeze unlock protect" },
+];
+
 impl App {
     pub(crate) fn set_tool(&mut self, t: usize) {
         self.tool = t;
@@ -57,6 +89,75 @@ impl App {
         }
         if t != SELECT {
             self.focus = self.focus.filter(|_| t == HAND);
+        }
+    }
+    /// Whether an arrange command applies to the current selection.
+    pub(crate) fn arrange_ready(&self, a: Arrange) -> bool {
+        let free = self
+            .data
+            .items
+            .iter()
+            .filter(|o| self.ed.is(o.id) && !o.locked && !selection::follows(o))
+            .count();
+        match a {
+            Arrange::Align(_) => self.ed.selected.len() >= 2 && free >= 1,
+            Arrange::Spread(_) => free >= 3,
+            Arrange::Lock => !self.ed.selected.is_empty(),
+        }
+    }
+    /// True when every selected item is locked (Lock then unlocks).
+    pub(crate) fn selection_locked(&self) -> bool {
+        let mut any = false;
+        for o in self.data.items.iter().filter(|o| self.ed.is(o.id)) {
+            if !o.locked {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+    /// Palette rows for the arrange commands that apply now: (command, title, icon, key, words).
+    pub(crate) fn arrange_commands(&self) -> Vec<(Arrange, String, &'static str, &'static str, &'static str)> {
+        ARRANGE
+            .iter()
+            .filter(|a| self.arrange_ready(a.act))
+            .map(|a| match a.act {
+                Arrange::Lock if self.selection_locked() => (a.act, "Unlock selection".into(), "lock-open", a.key, a.words),
+                Arrange::Lock => (a.act, "Lock selection".into(), a.icon, a.key, a.words),
+                _ => (a.act, a.name.to_string(), a.icon, a.key, a.words),
+            })
+            .collect()
+    }
+    /// Align, distribute, lock or unlock the selection (one undo step).
+    pub(crate) fn arrange(&mut self, a: Arrange) {
+        if !self.arrange_ready(a) {
+            self.notice = match a {
+                Arrange::Spread(_) => "Select three or more unlocked items to distribute",
+                Arrange::Align(_) => "Select two or more items to align",
+                Arrange::Lock => "Select something to lock",
+            }
+            .into();
+            return;
+        }
+        let ids = self.ed.selected.clone();
+        let changed = match a {
+            Arrange::Align(how) => selection::align(&mut self.data.items, &ids, how),
+            Arrange::Spread(h) => selection::distribute(&mut self.data.items, &ids, h),
+            Arrange::Lock => {
+                let lock = !self.selection_locked();
+                for o in self.data.items.iter_mut().filter(|o| ids.contains(&o.id)) {
+                    o.locked = lock;
+                }
+                self.notice = if lock {
+                    format!("Locked {} · Shift+L unlocks", if ids.len() == 1 { "1 item".into() } else { format!("{} items", ids.len()) })
+                } else {
+                    "Unlocked".into()
+                };
+                true
+            }
+        };
+        if changed {
+            self.dirty = true;
         }
     }
     /// True when keystrokes belong to the board (no terminal, text field or dialog has them).
@@ -91,6 +192,25 @@ impl App {
                 } => {
                     let is = |k: Key| key == k || physical_key == Some(k);
                     if m.alt {
+                        // Arrange keys (as in tldraw): Alt+A/H/D align left, centers, right;
+                        // Alt+W/V/S top, middles, bottom; Alt+Shift+H/V distribute.
+                        if !m.command && !repeat {
+                            let act = match () {
+                                _ if is(Key::H) && m.shift => Some(Arrange::Spread(true)),
+                                _ if is(Key::V) && m.shift => Some(Arrange::Spread(false)),
+                                _ if m.shift => None,
+                                _ if is(Key::A) => Some(Arrange::Align(Align::Left)),
+                                _ if is(Key::H) => Some(Arrange::Align(Align::Center)),
+                                _ if is(Key::D) => Some(Arrange::Align(Align::Right)),
+                                _ if is(Key::W) => Some(Arrange::Align(Align::Top)),
+                                _ if is(Key::V) => Some(Arrange::Align(Align::Middle)),
+                                _ if is(Key::S) => Some(Arrange::Align(Align::Bottom)),
+                                _ => None,
+                            };
+                            if let Some(a) = act {
+                                self.arrange(a);
+                            }
+                        }
                         continue;
                     }
                     if m.command {
@@ -128,6 +248,7 @@ impl App {
                         Key::ArrowUp => self.nudge(vec2(0., -step)),
                         Key::ArrowDown => self.nudge(vec2(0., step)),
                         Key::Escape => self.escape(),
+                        Key::Enter if self.ed.link.is_some() => self.edit_label(),
                         Key::Enter => {
                             if let [id] = self.ed.selected[..] {
                                 if self.data.items.iter().any(|o| o.id == id && o.is_shape() && o.kind != DRAWING) {
@@ -142,6 +263,7 @@ impl App {
                             self.fit(r)
                         }
                         _ if m.shift && is(Key::Num2) => self.zoom_selection(r),
+                        _ if m.shift && is(Key::L) && !repeat => self.arrange(Arrange::Lock),
                         _ if repeat || m.shift => {}
                         Key::V => self.set_tool(SELECT),
                         Key::H => self.set_tool(HAND),
@@ -170,23 +292,36 @@ impl App {
     }
     /// Escape cancels a gesture, then clears the selection, then returns to Select.
     fn escape(&mut self) {
+        let restore = |items: &mut Vec<Item>, orig: Item| {
+            if let Some(o) = items.iter_mut().find(|o| o.id == orig.id) {
+                *o = orig;
+            }
+        };
         match std::mem::take(&mut self.ed.gesture) {
-            Gesture::Move { start, .. } => {
+            Gesture::Move { start, binds, .. } => {
                 for (id, x, y) in start {
                     if let Some(o) = self.data.items.iter_mut().find(|o| o.id == id) {
                         o.x = x;
                         o.y = y;
                     }
                 }
+                for (id, b) in binds {
+                    if let Some(o) = self.data.items.iter_mut().find(|o| o.id == id) {
+                        o.binds = b;
+                    }
+                }
             }
-            Gesture::Resize { orig, .. } => {
-                if let Some(o) = self.data.items.iter_mut().find(|o| o.id == orig.id) {
-                    *o = orig;
+            Gesture::Resize { orig, .. } | Gesture::Endpoint { orig, .. } => restore(&mut self.data.items, orig),
+            Gesture::GroupResize { orig, .. } => {
+                for o in orig {
+                    restore(&mut self.data.items, o);
                 }
             }
             Gesture::Marquee { base, .. } => self.ed.selected = base,
             Gesture::Idle => {
-                if !self.ed.selected.is_empty() {
+                if self.ed.link.is_some() {
+                    self.ed.link = None;
+                } else if !self.ed.selected.is_empty() {
                     self.ed.selected.clear();
                 } else {
                     self.tool = SELECT;
@@ -194,12 +329,33 @@ impl App {
             }
             _ => {}
         }
+        self.ed.bind_hint = None;
         self.ed.erasing.clear();
         self.ed.guides.clear();
+    }
+    /// Start editing the selected link's label.
+    pub(crate) fn edit_label(&mut self) {
+        if let Some(l) = self.ed.link {
+            let text = links::label_of(&self.data.items, l).unwrap_or_default().to_string();
+            self.ed.label = Some((l, text, true));
+        }
+    }
+    /// Remove the selected link (undoable).
+    pub(crate) fn remove_link(&mut self) {
+        if let Some(l) = self.ed.link.take() {
+            self.data.links.retain(|v| *v != l);
+            links::prune_labels(&mut self.data.items, &self.data.links);
+            self.ed.label = None;
+            self.ed.hover_link = None;
+            self.notice = "Link removed · Ctrl+Z restores".into();
+            self.dirty = true;
+        }
     }
     pub(crate) fn undo(&mut self, ctx: &Context, redo: bool) {
         self.ed.gesture = Gesture::Idle;
         self.ed.editing = None;
+        self.ed.label = None;
+        self.ed.bind_hint = None;
         let snap = if redo {
             self.ed.history.redo(&self.data)
         } else {
@@ -225,11 +381,23 @@ impl App {
         self.ed.selected.retain(|id| alive.contains(id));
         self.focus = self.focus.filter(|id| alive.contains(id));
         self.source = self.source.filter(|id| alive.contains(id));
+        let links = &self.data.links;
+        self.ed.link = self.ed.link.filter(|l| links.contains(l));
         self.notice.clear();
         self.dirty = true;
     }
     pub(crate) fn delete_selected(&mut self) {
-        let ids = std::mem::take(&mut self.ed.selected);
+        if self.ed.link.is_some() {
+            self.remove_link();
+            return;
+        }
+        let mut ids = std::mem::take(&mut self.ed.selected);
+        let locked: Vec<u64> = self.data.items.iter().filter(|o| o.locked && ids.contains(&o.id)).map(|o| o.id).collect();
+        if !locked.is_empty() {
+            ids.retain(|id| !locked.contains(id));
+            self.ed.selected = locked;
+            self.notice = "Locked items stay · Shift+L unlocks".into();
+        }
         let kinds: HashMap<u64, usize> = self.data.items.iter().map(|o| (o.id, o.kind)).collect();
         let terms: Vec<u64> = ids.iter().copied().filter(|id| kinds.get(id).is_some_and(|k| *k < SKETCH)).collect();
         let gone: Vec<u64> = ids.iter().copied().filter(|id| kinds.get(id).is_some_and(|k| *k >= SKETCH)).collect();
@@ -372,6 +540,17 @@ impl App {
                 self.data.links.push((a, b));
             }
         }
+        // Copies keep arrow bindings and link labels among themselves; an arrow end whose item
+        // was not copied stays where it is, free.
+        for o in self.data.items.iter_mut().filter(|o| fresh.contains(&o.id)) {
+            for b in o.binds.iter_mut() {
+                *b = b.and_then(|b| map.get(&b.to).map(|&to| Bind { to, ..b }));
+            }
+            o.link_labels = std::mem::take(&mut o.link_labels)
+                .into_iter()
+                .filter_map(|(to, s)| map.get(&to).map(|&to| (to, s)))
+                .collect();
+        }
         if !fresh.is_empty() {
             self.ed.selected = fresh;
             self.focus = None;
@@ -380,10 +559,26 @@ impl App {
         }
     }
     pub(crate) fn nudge(&mut self, d: Vec2) {
-        for o in self.data.items.iter_mut().filter(|o| self.ed.selected.contains(&o.id)) {
+        let ids = self.ed.selected.clone();
+        let (mut locked, mut moved) = (false, false);
+        for o in self.data.items.iter_mut().filter(|o| ids.contains(&o.id)) {
+            if o.locked {
+                locked = true;
+                continue;
+            }
+            // A nudged arrow detaches from items that stay behind.
+            for b in o.binds.iter_mut() {
+                if b.is_some_and(|b| !ids.contains(&b.to)) {
+                    *b = None;
+                }
+            }
             o.x += d.x;
             o.y += d.y;
-            self.dirty = true;
+            moved = true;
+        }
+        self.dirty |= moved;
+        if locked && !moved {
+            self.notice = "Locked · Shift+L unlocks".into();
         }
     }
     /// Bring the selection to the front or send it to the back.
@@ -427,12 +622,6 @@ impl App {
             .filter(|o| self.ed.is(o.id) && o.is_shape())
             .map(|o| o.kind)
             .collect();
-        enum Mode {
-            Pen,
-            Shape(usize),
-            Text,
-            Selection,
-        }
         let mode = match self.tool {
             PEN => Some(Mode::Pen),
             T_TEXT => Some(Mode::Text),
@@ -440,53 +629,51 @@ impl App {
             SELECT if !selected.is_empty() => Some(Mode::Selection),
             _ => None,
         };
-        let t = ctx.animate_bool_with_time(Id::new("style-panel"), mode.is_some(), 0.14);
+        let shown = motion::fade(ctx, Id::new("style-panel"), mode.is_some(), 0.14);
         let Some(mode) = mode else { return };
-        if t <= 0. {
+        if shown <= 0. {
             return;
         }
+        let th = t();
         let view = self.viewport(r);
+        let arrows = !selected.is_empty() && selected.iter().all(|k| *k == ARROW);
         let shape_row = matches!(mode, Mode::Shape(_));
+        let route_row = matches!(mode, Mode::Shape(ARROW)) || (matches!(mode, Mode::Selection) && arrows);
         let fills = match mode {
             Mode::Shape(_) => true,
             Mode::Selection => selected.iter().any(|k| matches!(*k, RECT | ELLIPSE | ARROW)),
             Mode::Pen => true,
             Mode::Text => false,
         };
-        let rows = 2 + shape_row as usize;
+        let rows = 2 + shape_row as usize + route_row as usize;
         let size = vec2(PANEL_W, 34. + 34. * rows as f32 + 8.);
-        let panel = Rect::from_min_size(
-            pos2(view.right() - 18. - size.x, 124. - (1. - t) * 8.),
-            size,
-        );
+        let panel = Rect::from_min_size(pos2(view.right() - 18. - size.x, 124. - (1. - shown) * 8.), size);
         ui.scope(|ui| {
-            ui.multiply_opacity(t);
+            ui.multiply_opacity(shown);
             let p = ui.painter().clone();
-            surface(&p, panel, 16, CARD, LINE);
+            elevated(&p, panel, 16, th.surface, th.line_soft, 1);
             // The panel is solid: the board under it does not react.
             ui.interact(panel, Id::new("style-panel-bg"), Sense::click_and_drag());
             // What the panel edits right now.
-            let (pen, fill) = match mode {
-                Mode::Pen => (self.ed.pen, 0),
-                Mode::Shape(k) => (self.ed.shape_pen, if k == ARROW { self.ed.arrow } else { self.ed.fill }),
-                Mode::Text => (self.ed.text_pen, 0),
+            let first = self.data.items.iter().find(|o| self.ed.is(o.id) && o.is_shape());
+            let (pen, fill, route) = match mode {
+                Mode::Pen => (self.ed.pen, 0, 0),
+                Mode::Shape(k) => (self.ed.shape_pen, if k == ARROW { self.ed.arrow } else { self.ed.fill }, self.ed.route),
+                Mode::Text => (self.ed.text_pen, 0, 0),
                 Mode::Selection => {
-                    let o = self.data.items.iter().find(|o| self.ed.is(o.id) && o.is_shape()).unwrap();
+                    let o = first.unwrap();
                     let pen = if o.kind == DRAWING { o.pen_at(0) } else { o.pen };
-                    (pen, o.fill)
+                    (pen, o.fill, o.route)
                 }
             };
             let title = match mode {
                 Mode::Pen => (if pen.marker { "Highlighter" } else { "Pen" }).to_string(),
                 Mode::Shape(k) => Item::new(0, k, 0., 0., String::new()).name().to_string(),
                 Mode::Text => "Text".into(),
-                Mode::Selection if selected.len() == 1 => {
-                    let o = self.data.items.iter().find(|o| self.ed.is(o.id) && o.is_shape()).unwrap();
-                    o.name().to_string()
-                }
+                Mode::Selection if selected.len() == 1 => first.unwrap().name().to_string(),
                 Mode::Selection => format!("{} selected", selected.len()),
             };
-            text(&p, panel.min + vec2(14., 19.), &title, 13., SOFT, true);
+            text(&p, panel.min + vec2(14., 19.), &title, 13., th.muted, true);
             let mut y = panel.top() + 34.;
             let mut change = Change::None;
             if let Mode::Shape(kind) = mode {
@@ -511,10 +698,10 @@ impl App {
                 let col = if pen.marker {
                     ink::color(Pen { color: c, ..pen })
                 } else {
-                    ink::INKS[c as usize]
+                    ink::ink(Pen { color: c, ..pen })
                 };
                 if pen.marker {
-                    p.circle_filled(b.center(), 9., CARD);
+                    p.circle_filled(b.center(), 9., th.surface);
                 }
                 p.circle_filled(b.center(), 8., col);
                 if hit {
@@ -542,7 +729,7 @@ impl App {
                         ("pencil", "Pen", Change::Marker(false)),
                         ("highlighter", "Highlighter", Change::Marker(true)),
                     ],
-                    Mode::Shape(ARROW) => vec![
+                    Mode::Shape(ARROW) | Mode::Selection if matches!(mode, Mode::Shape(_)) || arrows => vec![
                         ("move-up-right", "Arrow", Change::Fill(0)),
                         ("minus", "Line", Change::Fill(1)),
                         ("move-diagonal", "Both ends", Change::Fill(2)),
@@ -566,10 +753,10 @@ impl App {
                     if ic == "square-dashed" {
                         // Tinted fill: a light wash inside an outline.
                         let sq = Rect::from_center_size(inner.center(), vec2(13., 13.));
-                        p.rect(sq, 3, shapes::mix(CARD, ink::light(pen), 0.45), Stroke::new(1.6_f32, fg), StrokeKind::Middle);
+                        p.rect(sq, 3, shapes::mix(th.surface, ink::light(pen), 0.45), Stroke::new(1.6_f32, fg), StrokeKind::Middle);
                     } else if ic == "square-round-corner" {
                         let sq = Rect::from_center_size(inner.center(), vec2(13., 13.));
-                        p.rect(sq, 3, if on { CARD } else { ink::ink(pen) }, Stroke::new(1.6_f32, fg), StrokeKind::Middle);
+                        p.rect(sq, 3, if on { th.accent_ink } else { ink::ink(pen) }, Stroke::new(1.6_f32, fg), StrokeKind::Middle);
                     } else {
                         icon(&p, inner.center(), ic, 16., fg);
                     }
@@ -578,7 +765,23 @@ impl App {
                     }
                 }
             }
-            self.apply_style(change, &mode_key(&mode));
+            if route_row {
+                y += 34.;
+                let w = (PANEL_W - 20.) / 2.;
+                for (i, (ic, name)) in [("move-up-right", "Straight"), ("spline", "Curved")].into_iter().enumerate() {
+                    let b = rr(panel.left() + 10. + w * i as f32, y, w - 2., 30.);
+                    let tip = if i == 0 { "Straight connector" } else { "Gentle curve between edges" };
+                    let (hit, inner, fg) = chip(ui, b, Id::new(("route", i)), tip, route == i as u8, false);
+                    let tw = measure(ctx, name, 12.5, false);
+                    let x = inner.center().x - (tw + 22.) / 2.;
+                    icon(&p, pos2(x + 8., inner.center().y), ic, 15., fg);
+                    text(&p, pos2(x + 22., inner.center().y), name, 12.5, fg, false);
+                    if hit {
+                        change = Change::Route(i as u8);
+                    }
+                }
+            }
+            self.apply_style(change, &mode_key(&mode), arrows);
         });
         fn mode_key(m: &Mode) -> u8 {
             match m {
@@ -590,7 +793,7 @@ impl App {
             }
         }
     }
-    fn apply_style(&mut self, c: Change, mode: &u8) {
+    fn apply_style(&mut self, c: Change, mode: &u8, arrows: bool) {
         if matches!(c, Change::None) {
             return;
         }
@@ -604,12 +807,11 @@ impl App {
             0 => set(&mut self.ed.pen),
             1 | 4 => {
                 set(&mut self.ed.shape_pen);
-                if let Change::Fill(f) = c {
-                    if *mode == 4 {
-                        self.ed.arrow = f
-                    } else {
-                        self.ed.fill = f
-                    }
+                match c {
+                    Change::Fill(f) if *mode == 4 => self.ed.arrow = f,
+                    Change::Fill(f) => self.ed.fill = f,
+                    Change::Route(v) => self.ed.route = v,
+                    _ => {}
                 }
             }
             2 => set(&mut self.ed.text_pen),
@@ -623,10 +825,14 @@ impl App {
                         o.wrap();
                     } else {
                         set(&mut o.pen);
-                        if let Change::Fill(f) = c {
-                            if matches!(o.kind, RECT | ELLIPSE | ARROW) {
-                                o.fill = f;
+                        match c {
+                            // Arrowheads only change when the selection is all arrows.
+                            Change::Fill(f) if matches!(o.kind, RECT | ELLIPSE) || (o.kind == ARROW && arrows) => o.fill = f,
+                            Change::Route(v) if o.kind == ARROW => {
+                                o.route = v;
+                                links::reroute(o, &|_| None);
                             }
+                            _ => {}
                         }
                     }
                     self.dirty = true;
@@ -638,11 +844,138 @@ impl App {
                         self.ed.text_pen.color = v;
                     }
                     Change::Size(v) => self.ed.shape_pen.size = v,
+                    Change::Route(v) => self.ed.route = v,
                     _ => {}
                 }
             }
         }
     }
+
+    /// Compact toolbar floating above a multi-selection: how many are selected, align,
+    /// distribute and lock. `frame` is the selection's screen frame.
+    pub(crate) fn selection_toolbar(&mut self, ui: &mut Ui, frame: Rect, work: Rect, ctx: &Context) {
+        let n = self.ed.selected.len();
+        let on = n > 1 && self.tool == SELECT && self.ed.idle() && frame.is_positive() && work.intersects(frame);
+        let shown = motion::fade(ctx, Id::new("selection-toolbar"), on, 0.14);
+        if !on || shown <= 0. {
+            return;
+        }
+        let th = t();
+        const B: f32 = 30.;
+        let tag = format!("{n} selected");
+        let tag_w = measure(ctx, &tag, 12.5, true) + 22.;
+        let groups = [3usize, 3, 2, 1];
+        let width = 6. + tag_w + groups.iter().map(|g| *g as f32 * B).sum::<f32>() + groups.len() as f32 * 9. + 4.;
+        let size = vec2(width, B + 10.);
+        // Above the selection, or below it when the top bar is in the way.
+        let above = frame.top() - 16. - size.y >= work.top() + 8.;
+        let y = if above {
+            frame.top() - 16. - size.y
+        } else {
+            (frame.bottom() + 16.).min(work.bottom() - size.y - 80.)
+        };
+        let x = (frame.center().x - size.x / 2.).clamp(work.left() + 8., (work.right() - size.x - 8.).max(work.left() + 8.));
+        let bar = Rect::from_min_size(pos2(x, y + (1. - shown) * if above { 6. } else { -6. }), size);
+        ui.scope(|ui| {
+            ui.multiply_opacity(shown);
+            let p = ui.painter().clone();
+            elevated(&p, bar, 12, th.surface, th.line_soft, 2);
+            ui.interact(bar, Id::new("selection-toolbar-bg"), Sense::click_and_drag());
+            let mid = bar.center().y;
+            let pill = Rect::from_min_size(pos2(bar.left() + 6., mid - 11.), vec2(tag_w - 6., 22.));
+            p.rect_filled(pill, 11, th.accent_soft);
+            label(&p, pill.center(), Align2::CENTER_CENTER, &tag, 12.5, th.accent, true);
+            let mut bx = bar.left() + 6. + tag_w;
+            let locked = self.selection_locked();
+            let mut run = None;
+            let mut i = 0;
+            for g in groups {
+                p.line_segment([pos2(bx + 4., mid - 9.), pos2(bx + 4., mid + 9.)], (1., th.line_soft));
+                bx += 9.;
+                for a in &ARRANGE[i..i + g] {
+                    let (icon_name, name) = match a.act {
+                        Arrange::Lock if locked => ("lock-open", "Unlock"),
+                        _ => (a.icon, a.name),
+                    };
+                    let ready = self.arrange_ready(a.act);
+                    let res = Btn::icon(icon_name)
+                        .tip(name)
+                        .hint(match a.act {
+                            Arrange::Spread(_) => "Equal gaps · needs three items",
+                            Arrange::Lock if locked => "Lets the selection move again",
+                            Arrange::Lock => "Keeps items from moving, resizing or erasing",
+                            _ => "",
+                        })
+                        .key(a.key)
+                        .tone(Tone::Ghost)
+                        .selected(false)
+                        .enabled(ready)
+                        .radius(8)
+                        .sizes(16., 13.)
+                        .id(("arrange", i))
+                        .show(ui, Rect::from_min_size(pos2(bx, mid - B / 2.), vec2(B, B)));
+                    if res.clicked() {
+                        run = Some(a.act);
+                    }
+                    bx += B;
+                    i += 1;
+                }
+            }
+            if let Some(a) = run {
+                self.arrange(a);
+            }
+        });
+    }
+    /// Small toolbar at a selected link: label and remove.
+    pub(crate) fn link_toolbar(&mut self, ui: &mut Ui, at: Pos2, work: Rect, ctx: &Context) {
+        let on = self.ed.link.is_some() && self.ed.label.is_none() && self.tool == SELECT && self.ed.idle();
+        let shown = motion::fade(ctx, Id::new("link-toolbar"), on, 0.12);
+        if !on || shown <= 0. || !work.contains(at) {
+            return;
+        }
+        let th = t();
+        let has = self.ed.link.is_some_and(|l| links::label_of(&self.data.items, l).is_some());
+        let size = vec2(2. * 92. + 10., 38.);
+        let y = if at.y - 30. - size.y > work.top() + 8. { at.y - 30. - size.y } else { at.y + 30. };
+        let bar = Rect::from_min_size(pos2(at.x - size.x / 2., y + (1. - shown) * 5.), size);
+        ui.scope(|ui| {
+            ui.multiply_opacity(shown);
+            let p = ui.painter().clone();
+            elevated(&p, bar, 12, th.surface, th.line_soft, 2);
+            ui.interact(bar, Id::new("link-toolbar-bg"), Sense::click_and_drag());
+            let cell = |i: f32| rr(bar.left() + 5. + 92. * i, bar.top() + 4., 92., 30.);
+            if Btn::new("tag", if has { "Edit label" } else { "Add label" })
+                .tip("Label this link")
+                .hint("Or double-click the link")
+                .key("Enter")
+                .radius(8)
+                .sizes(15., 12.5)
+                .id("link-label")
+                .show(ui, cell(0.))
+                .clicked()
+            {
+                self.edit_label();
+            }
+            if Btn::new("unlink", "Remove")
+                .tip("Remove link")
+                .hint("Ctrl+Z restores it")
+                .key("Delete")
+                .radius(8)
+                .sizes(15., 12.5)
+                .id("link-remove")
+                .show(ui, cell(1.))
+                .clicked()
+            {
+                self.remove_link();
+            }
+        });
+    }
+}
+enum Mode {
+    Pen,
+    Shape(usize),
+    Text,
+    Selection,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
@@ -651,6 +984,7 @@ enum Change {
     Size(u8),
     Marker(bool),
     Fill(u8),
+    Route(u8),
 }
 fn text_center(p: &Painter, at: Pos2, s: &str, size: f32, c: Color32) {
     p.text(at, Align2::CENTER_CENTER, s, FontId::new(size, FontFamily::Name("bold".into())), c);
@@ -658,37 +992,35 @@ fn text_center(p: &Painter, at: Pos2, s: &str, size: f32, c: Color32) {
 /// A compact panel control with pointer, hover, press and keyboard focus feedback.
 /// Returns (clicked, content rect, foreground color).
 fn chip(ui: &mut Ui, r: Rect, id: Id, tip: &str, active: bool, swatch: bool) -> (bool, Rect, Color32) {
+    let th = t();
     let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), res.hovered(), 0.11);
-    let down = ui.ctx().animate_bool_with_time(id.with("down"), res.is_pointer_button_down_on(), 0.07);
+    let hover = motion::fade(ui.ctx(), id.with("hover"), res.hovered(), 0.11);
+    let down = motion::fade(ui.ctx(), id.with("down"), res.is_pointer_button_down_on(), 0.07);
     let inner = r.shrink(down * 1.5);
     let p = ui.painter();
     if swatch {
         if active {
-            p.circle_stroke(r.center(), 11.5, Stroke::new(2.0_f32, GREEN));
+            p.circle_stroke(r.center(), 11.5, Stroke::new(2.0_f32, th.accent));
         } else if hover > 0. {
-            p.circle_stroke(r.center(), 11.5 - down, Stroke::new(1.5_f32, LINE.gamma_multiply(hover)));
+            p.circle_stroke(r.center(), 11.5 - down, Stroke::new(1.5_f32, fade(th.line, hover)));
         }
     } else {
         p.rect_filled(
             inner,
             9,
             if active {
-                GREEN
+                mix(th.accent, th.accent_hover, hover)
             } else {
-                Color32::from_black_alpha((hover * 17.) as u8)
+                mix(fade(th.tint_hover, hover), th.tint_press, down)
             },
         );
-        if active && hover > 0. {
-            p.rect_filled(inner, 9, Color32::from_white_alpha((hover * 25.) as u8));
-        }
     }
     if res.has_focus() {
-        p.rect_stroke(r.expand(1.), 10, Stroke::new(1.5_f32, GREEN), StrokeKind::Outside);
+        p.rect_stroke(r.expand(1.), 10, Stroke::new(1.5_f32, th.accent), StrokeKind::Outside);
     }
     let clicked = res.clicked();
     if !tip.is_empty() {
         res.on_hover_text(tip);
     }
-    (clicked, inner, if active && !swatch { CARD } else { INK })
+    (clicked, inner, if active && !swatch { th.accent_ink } else { th.ink })
 }

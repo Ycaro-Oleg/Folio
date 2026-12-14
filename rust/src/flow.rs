@@ -167,19 +167,10 @@ pub fn board_edited(crew: &mut Crew, agent: u64, touched: &[u64], summary: Strin
         crew.flows.push(Flow { edges, start: time, agent, outgoing: true });
     }
 }
-/// The link curve drawn by `canvas::connect`, sampled at `t` in 0..=1 from `a` to `b`.
-/// Keep in step with that function so particles ride the visible line.
+/// The link curve, sampled at `t` in 0..=1 from `a` to `b`: the same curve the board draws
+/// (links.rs), so particles ride the visible line.
 pub fn curve(a: Rect, b: Rect, t: f32) -> Pos2 {
-    let delta = b.center() - a.center();
-    let u = if delta.x.abs() > delta.y.abs() {
-        vec2(delta.x.signum(), 0.)
-    } else {
-        vec2(0., delta.y.signum())
-    };
-    let s = a.center() + u * a.size() * 0.5;
-    let e = b.center() - u * b.size() * 0.5;
-    let d = u * (e.distance(s) * 0.42);
-    s + (e - s) * t * t * (3. - 2. * t) + d * 3. * t * (1. - t) * (1. - 2. * t)
+    crate::links::curve(a, b, t)
 }
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);

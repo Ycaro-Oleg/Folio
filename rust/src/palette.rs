@@ -101,6 +101,7 @@ pub enum Cmd {
     NewProject,
     NewFolder,
     OpenProject(usize),
+    Arrange(tools::Arrange),
 }
 pub struct Entry {
     pub cmd: Cmd,
@@ -180,6 +181,9 @@ impl App {
             "claude codex gemini shell powershell bash wsl cli",
         );
         add(Cmd::Paste, "Paste screenshot".into(), "Create", "clipboard", "Ctrl+V", "image clipboard");
+        for (a, title, icon, key, words) in self.arrange_commands() {
+            add(Cmd::Arrange(a), title, "Arrange", icon, key, words);
+        }
         add(Cmd::ZoomIn, "Zoom in".into(), "View", "zoom-in", "", "bigger magnify");
         add(Cmd::ZoomOut, "Zoom out".into(), "View", "zoom-out", "", "smaller");
         add(Cmd::ZoomReset, "Zoom to 100%".into(), "View", "scan-search", "", "actual size reset");
@@ -285,6 +289,7 @@ impl App {
             Cmd::Help => self.ux.help = true,
             Cmd::Settings => self.ux.settings = true,
             Cmd::Paste => self.paste_image(ctx, true),
+            Cmd::Arrange(a) => self.arrange(a),
             Cmd::ProjectFolder => self.open_setup(true),
             Cmd::NewProject | Cmd::NewFolder => {
                 let folder = cmd == Cmd::NewFolder;

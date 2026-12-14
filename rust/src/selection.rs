@@ -15,17 +15,30 @@ pub(crate) enum Gesture {
     Idle,
     /// Rubber-band selection; `base` is kept when Shift adds to the selection.
     Marquee { from: Pos2, to: Pos2, base: Vec<u64> },
-    /// Moving the selection; positions at the start so snapping never drifts.
-    Move { from: Pos2, start: Vec<(u64, f32, f32)> },
+    /// Moving the selection; positions at the start so snapping never drifts. `binds` keeps
+    /// the arrows' bindings so Escape can restore ends that moving detached.
+    Move { from: Pos2, start: Vec<(u64, f32, f32)>, binds: Vec<(u64, [Option<Bind>; 2])> },
     Resize { id: u64, handle: usize, from: Pos2, orig: Item },
-    /// Dragging one end of an arrow.
-    Endpoint { id: u64, end: usize },
+    /// Scaling a multi-selection from a handle of its group frame (board units).
+    GroupResize { handle: usize, from: Pos2, frame: Rect, orig: Vec<Item> },
+    /// Dragging one end of an arrow; it binds to the item it is dropped on.
+    Endpoint { id: u64, end: usize, orig: Item },
     /// A stroke in progress, in sheet coordinates (`sheet`) or board coordinates.
     Draw { sheet: Option<u64>, pts: Vec<[f32; 2]>, pen: Pen },
     Erase { last: Pos2 },
-    /// Rectangle, ellipse or arrow being dragged out.
-    Create { kind: usize, from: Pos2, to: Pos2 },
+    /// Rectangle, ellipse or arrow being dragged out; arrows bind their ends like endpoints.
+    Create { kind: usize, from: Pos2, to: Pos2, binds: [Option<Bind>; 2] },
     Pan,
+}
+/// Ways to line up a selection.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Align {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
 }
 /// A thin alignment guide between two board points.
 pub(crate) type Guide = [Pos2; 2];
@@ -51,6 +64,8 @@ pub(crate) struct Editor {
     pub(crate) fill: u8,
     /// Arrowheads for new arrows (see `Item::fill`).
     pub(crate) arrow: u8,
+    /// Route of new arrows: 0 straight, 1 curved.
+    pub(crate) route: u8,
     /// Current text style.
     pub(crate) text_pen: Pen,
     /// Last used shape tool, shown on the dock.
@@ -75,6 +90,13 @@ pub(crate) struct Editor {
     /// Time of the last keyboard event, to coalesce typing and nudges into one undo step.
     pub(crate) last_key: f64,
     pub(crate) middle: bool,
+    /// The selected Folio link, and the one under the pointer.
+    pub(crate) link: Option<(u64, u64)>,
+    pub(crate) hover_link: Option<(u64, u64)>,
+    /// Link label being edited: the link, its text and whether the field still needs focus.
+    pub(crate) label: Option<((u64, u64), String, bool)>,
+    /// Item an arrow end being dragged would attach to, and its precise anchor if any.
+    pub(crate) bind_hint: Option<(u64, Option<Pos2>)>,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -87,6 +109,7 @@ impl Default for Editor {
             shape_pen: Pen::default(),
             fill: 0,
             arrow: 0,
+            route: 0,
             text_pen: Pen::default(),
             shape: RECT,
             editing: None,
@@ -103,6 +126,10 @@ impl Default for Editor {
             view: None,
             last_key: f64::NEG_INFINITY,
             middle: false,
+            link: None,
+            hover_link: None,
+            label: None,
+            bind_hint: None,
         }
     }
 }
@@ -128,8 +155,9 @@ impl Editor {
     pub(crate) fn idle(&self) -> bool {
         matches!(self.gesture, Gesture::Idle)
     }
-    /// Advance the camera glide. Returns true while animating.
-    pub(crate) fn step(&mut self, pan: &mut Vec2, z: &mut f32, now: f64) -> bool {
+    /// Advance the camera glide. Returns true while animating. With `calm` (reduced motion)
+    /// the camera jumps straight to its goal.
+    pub(crate) fn step(&mut self, pan: &mut Vec2, z: &mut f32, now: f64, calm: bool) -> bool {
         if self.view.is_some_and(|(p, s)| p != *pan || s != *z) {
             // Something else moved the camera (zoom buttons, sidebar jump): stop gliding.
             self.glide = None;
@@ -140,6 +168,13 @@ impl Editor {
                 to: goal,
                 start: now,
             });
+        }
+        if calm {
+            if let Some(g) = self.glide.take() {
+                (*pan, *z) = g.to;
+            }
+            self.view = Some((*pan, *z));
+            return false;
         }
         let Some(g) = self.glide else {
             self.view = Some((*pan, *z));
@@ -321,6 +356,138 @@ pub(crate) fn snap(moving: Rect, others: &[Rect], tol: f32) -> (Vec2, Vec<Guide>
 pub(crate) fn to_grid(v: f32) -> f32 {
     (v / GRID).round() * GRID
 }
+/// Smallest size an item can be resized to (board units).
+pub(crate) fn min_size(o: &Item) -> Vec2 {
+    match o.kind {
+        k if k < SKETCH => vec2(380., 204.),
+        RECT | ELLIPSE => vec2(12., 12.),
+        DRAWING => vec2(2. * PAD + 4., 2. * PAD + 4.),
+        _ => vec2(214., 150.),
+    }
+}
+/// An arrow with an end attached to an item: it follows that item instead of moving itself.
+pub(crate) fn follows(o: &Item) -> bool {
+    o.kind == ARROW && o.binds.iter().any(Option::is_some)
+}
+/// Items an arrange command moves: selected, unlocked, and not arrows that follow items.
+fn movable(o: &Item, ids: &[u64]) -> bool {
+    ids.contains(&o.id) && !o.locked && !follows(o)
+}
+/// Line up the selection on one edge or center of its bounds. Locked items stay put but
+/// still count toward the bounds. Returns true when anything moved.
+pub(crate) fn align(items: &mut [Item], ids: &[u64], how: Align) -> bool {
+    let b = items
+        .iter()
+        .filter(|o| ids.contains(&o.id) && !follows(o))
+        .fold(Rect::NOTHING, |b, o| b.union(o.rect()));
+    if b.min.x > b.max.x {
+        return false;
+    }
+    let mut moved = false;
+    for o in items.iter_mut().filter(|o| movable(o, ids)) {
+        let r = o.rect();
+        let d = match how {
+            Align::Left => vec2(b.left() - r.left(), 0.),
+            Align::Center => vec2(b.center().x - r.center().x, 0.),
+            Align::Right => vec2(b.right() - r.right(), 0.),
+            Align::Top => vec2(0., b.top() - r.top()),
+            Align::Middle => vec2(0., b.center().y - r.center().y),
+            Align::Bottom => vec2(0., b.bottom() - r.bottom()),
+        };
+        if d.length() > 1e-3 {
+            o.x += d.x;
+            o.y += d.y;
+            moved = true;
+        }
+    }
+    moved
+}
+/// Spread three or more items so the gaps between them are equal, keeping the first and last
+/// in place. Items that overlap too much for gaps are spread by their centers instead.
+pub(crate) fn distribute(items: &mut [Item], ids: &[u64], horizontal: bool) -> bool {
+    let span = |r: Rect| if horizontal { (r.left(), r.width()) } else { (r.top(), r.height()) };
+    let mut list: Vec<(usize, f32, f32)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| movable(o, ids))
+        .map(|(i, o)| {
+            let (start, size) = span(o.rect());
+            (i, start, size)
+        })
+        .collect();
+    let n = list.len();
+    if n < 3 {
+        return false;
+    }
+    list.sort_by(|a, b| (a.1 + a.2 * 0.5).total_cmp(&(b.1 + b.2 * 0.5)));
+    let (first, last) = (list[0], list[n - 1]);
+    let total = last.1 + last.2 - first.1;
+    let gap = (total - list.iter().map(|l| l.2).sum::<f32>()) / (n - 1) as f32;
+    let mut at = first.1;
+    let mut moved = false;
+    for (k, &(i, start, size)) in list.iter().enumerate() {
+        let goal = if gap >= 0. {
+            let g = at;
+            at += size + gap;
+            g
+        } else {
+            let (c0, c1) = (first.1 + first.2 * 0.5, last.1 + last.2 * 0.5);
+            c0 + (c1 - c0) * k as f32 / (n - 1) as f32 - size * 0.5
+        };
+        let d = goal - start;
+        if d.abs() > 1e-3 {
+            if horizontal {
+                items[i].x += d;
+            } else {
+                items[i].y += d;
+            }
+            moved = true;
+        }
+    }
+    moved
+}
+/// Place `o` (a copy of `orig`) where `orig` lands when its group frame `from` is scaled to
+/// `to`. Shapes, ink, cards and arrows scale; text keeps its size and moves with its center;
+/// cards never shrink below their minimum and images keep their proportions.
+pub(crate) fn scale_into(o: &mut Item, orig: &Item, from: Rect, to: Rect) {
+    let s = vec2(to.width() / from.width().max(1e-3), to.height() / from.height().max(1e-3));
+    let map = |p: Pos2| to.min + (p - from.min) * s;
+    match orig.kind {
+        ARROW => {
+            let pts: Vec<Pos2> = orig.path().into_iter().map(map).collect();
+            o.set_path(&pts);
+        }
+        TEXT => {
+            let c = map(orig.rect().center());
+            o.x = c.x - orig.w * 0.5;
+            o.y = c.y - orig.h * 0.5;
+        }
+        _ => {
+            let r = Rect::from_min_max(map(orig.rect().min), map(orig.rect().max));
+            let mut size = r.size();
+            if orig.kind == IMAGE {
+                size = vec2(orig.w, orig.h) * (size.x / orig.w).min(size.y / orig.h);
+            }
+            let size = size.max(min_size(orig));
+            o.x = r.center().x - size.x * 0.5;
+            o.y = r.center().y - size.y * 0.5;
+            o.w = size.x;
+            o.h = size.y;
+            match orig.kind {
+                DRAWING => o.scale_from(orig),
+                SKETCH => {
+                    let k = vec2(o.w / orig.w, (o.h - 38.).max(1.) / (orig.h - 38.).max(1.));
+                    o.lines = orig
+                        .lines
+                        .iter()
+                        .map(|l| l.iter().map(|p| [p[0] * k.x, p[1] * k.y]).collect())
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -402,10 +569,58 @@ mod tests {
         let mut e = Editor::default();
         let (mut pan, mut z) = (Vec2::ZERO, 1.);
         e.goal = Some((vec2(100., -50.), 0.5));
-        assert!(e.step(&mut pan, &mut z, 0.));
-        assert!(e.step(&mut pan, &mut z, 0.1));
+        assert!(e.step(&mut pan, &mut z, 0., false));
+        assert!(e.step(&mut pan, &mut z, 0.1, false));
         assert!(z < 1. && z > 0.5);
-        assert!(!e.step(&mut pan, &mut z, 0.5));
+        assert!(!e.step(&mut pan, &mut z, 0.5, false));
         assert_eq!((pan, z), (vec2(100., -50.), 0.5));
+        // Reduced motion jumps straight to the goal.
+        e.goal = Some((vec2(-10., 20.), 1.5));
+        assert!(!e.step(&mut pan, &mut z, 1., true));
+        assert_eq!((pan, z), (vec2(-10., 20.), 1.5));
+    }
+    #[test]
+    fn align_distribute_and_group_scale() {
+        let mut items = vec![
+            shape(1, RECT, 0., 0., 100., 50.),
+            shape(2, RECT, 300., 80., 60., 40.),
+            shape(3, ELLIPSE, 120., 200., 80., 80.),
+            shape(4, RECT, 600., 10., 50., 50.),
+        ];
+        items[3].locked = true;
+        let ids = [1, 2, 3, 4];
+        assert!(align(&mut items, &ids, Align::Top));
+        assert_eq!([items[0].y, items[1].y, items[2].y], [0., 0., 0.]);
+        assert_eq!(items[3].y, 10., "locked items stay");
+        assert!(!align(&mut items, &ids, Align::Top), "already aligned");
+        align(&mut items, &ids[..3], Align::Right);
+        assert_eq!([items[0].rect().right(), items[1].rect().right(), items[2].rect().right()], [360.; 3]);
+        // Equal gaps between three items, the outer two fixed.
+        let mut row = vec![
+            shape(1, RECT, 0., 0., 100., 50.),
+            shape(2, RECT, 130., 0., 40., 50.),
+            shape(3, RECT, 400., 0., 100., 50.),
+        ];
+        assert!(distribute(&mut row, &[1, 2, 3], true));
+        assert_eq!(row[1].x, 230., "gap of 130 on both sides");
+        assert_eq!((row[0].x, row[2].x), (0., 400.));
+        assert!(!distribute(&mut row[..2], &[1, 2], true), "needs three");
+        // Doubling the group frame doubles sizes and offsets; text only moves.
+        let mut text = Item::new(5, TEXT, 90., 90., String::new());
+        (text.w, text.h) = (20., 20.);
+        let from = rr(0., 0., 200., 200.);
+        let to = rr(0., 0., 400., 400.);
+        let mut r = row[0].clone();
+        scale_into(&mut r, &row[0], from, to);
+        assert_eq!(r.rect(), rr(0., 0., 200., 100.));
+        let mut moved = text.clone();
+        scale_into(&mut moved, &text, from, to);
+        assert_eq!(moved.rect(), rr(190., 190., 20., 20.));
+        let mut arrow = Item::new(6, ARROW, 0., 0., String::new());
+        arrow.set_ends(pos2(10., 10.), pos2(110., 60.));
+        let mut a = arrow.clone();
+        scale_into(&mut a, &arrow, from, to);
+        let [s, e] = a.ends();
+        assert!((s - pos2(20., 20.)).length() < 1e-3 && (e - pos2(220., 120.)).length() < 1e-3);
     }
 }
