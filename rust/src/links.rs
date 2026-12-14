@@ -104,9 +104,8 @@ pub(crate) fn paint_link(p: &Painter, c: &[Pos2; 4], hot: f32, selected: bool) {
         }
     }
     if selected {
-        for end in [c[0], c[3]] {
-            p.circle(end, 5., th.surface, Stroke::new(1.6_f32, th.accent));
-        }
+        // The source end opens into a ring; the arrowhead marks the other end.
+        p.circle(c[0], 5., th.surface, Stroke::new(1.6_f32, th.accent));
     }
 }
 /// Font size of link labels at zoom `z`.
@@ -435,5 +434,25 @@ mod tests {
         assert!((mid - pos2(10., 10.)).length() < 1e-4);
         let d = arrival(&[pos2(0., 0.), pos2(10., 0.), pos2(10., 30.)], true, 5.);
         assert!((d - vec2(0., 1.)).length() < 1e-4);
+    }
+    #[test]
+    fn new_fields_persist_and_old_boards_load() {
+        // Unbound, unlocked, unlabeled items save exactly as before.
+        let plain = serde_json::to_string(&rect(1, 0., 0., 10., 10.)).unwrap();
+        for key in ["binds", "route", "locked", "link_labels"] {
+            assert!(!plain.contains(key), "{key} in {plain}");
+        }
+        let mut o = bound(3, 1, 2);
+        o.route = 1;
+        o.locked = true;
+        o.binds[1] = Some(Bind { to: 2, at: [0.25, 0.75], precise: true });
+        o.link_labels = vec![(9, "uses".into())];
+        let back: Item = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        assert_eq!(back, o);
+        // A binding saved without an anchor binds to the middle.
+        let mut v = serde_json::to_value(&o).unwrap();
+        v["binds"][0] = serde_json::json!({ "to": 1 });
+        let back: Item = serde_json::from_value(v).unwrap();
+        assert_eq!(back.binds[0], Some(Bind { to: 1, at: [0.5, 0.5], precise: false }));
     }
 }

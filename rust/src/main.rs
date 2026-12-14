@@ -247,6 +247,9 @@ fn main() -> eframe::Result {
                     | "dialog"
                     | "hover"
                     | "tools"
+                    | "connect"
+                    | "connect-link"
+                    | "connect-edit"
             )
         })
         .unwrap_or_default();
@@ -431,6 +434,9 @@ fn main() -> eframe::Result {
             if matches!(app.shot.as_str(), "ink" | "narrow") {
                 app.ink_scene();
                 app.data.library.hidden = app.shot == "ink";
+            }
+            if app.shot.starts_with("connect") {
+                app.connect_scene(ctx);
             }
             if matches!(app.shot.as_str(), "picker" | "picker-narrow" | "install") {
                 if let Ok(raw) = fs::read(&app.path) {

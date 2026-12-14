@@ -219,10 +219,11 @@ pub(crate) fn paint_handle(p: &Painter, c: Pos2, hot: f32) {
 /// Arrow end handle. Bound ends are filled with the accent so attachment reads at a glance.
 pub(crate) fn paint_end(p: &Painter, c: Pos2, hot: f32, bound: bool) {
     let th = t();
-    let r = 5.5 + hot * 1.5;
+    // Small enough to leave the arrowhead readable; the hit target is larger (canvas.rs).
+    let r = 4.5 + hot * 1.5;
     if bound {
-        p.circle(c, r, th.accent, Stroke::new(2.0_f32, th.surface));
-        p.circle_stroke(c, r + 1.5, Stroke::new(1.0_f32, fade(th.accent, 0.5)));
+        p.circle(c, r, th.accent, Stroke::new(1.5_f32, th.surface));
+        p.circle_stroke(c, r + 1.25, Stroke::new(1.0_f32, fade(th.accent, 0.5)));
     } else {
         p.circle(c, r, mix(th.surface, th.accent, hot * 0.3), Stroke::new(1.5_f32, th.accent));
     }

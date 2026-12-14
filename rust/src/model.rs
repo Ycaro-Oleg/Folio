@@ -108,7 +108,8 @@ pub(crate) const NOTE: usize = 5;
 /// Rounded rectangle drawn directly on the board.
 pub(crate) const RECT: usize = 7;
 pub(crate) const ELLIPSE: usize = 8;
-/// Straight arrow or line. `lines[0]` holds the two endpoints.
+/// Arrow or line, straight or curved (`route`). `lines[0]` holds its path from end to end;
+/// bound ends (`binds`) follow the items they attach to (see links.rs).
 pub(crate) const ARROW: usize = 9;
 /// Free text label.
 pub(crate) const TEXT: usize = 10;

@@ -64,7 +64,7 @@ pub(crate) fn light(pen: Pen) -> Color32 {
 pub(crate) fn color_on(pen: Pen, dark: bool) -> Color32 {
     if pen.marker {
         let [r, g, b] = MARKS[(pen.color as usize).min(5)];
-        Color32::from_rgba_unmultiplied(r, g, b, if dark { MARK_ALPHA + 25 } else { MARK_ALPHA })
+        Color32::from_rgba_unmultiplied(r, g, b, if dark { MARK_ALPHA - 65 } else { MARK_ALPHA })
     } else {
         ink_on(pen, dark)
     }

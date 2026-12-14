@@ -213,4 +213,94 @@ impl App {
         self.data.items = items;
         self.data.next = id + 1;
     }
+
+    /// The `connect` captures: cards and shapes joined by arrows bound to them (straight and
+    /// curved, one labeled), Folio links with a label, and either a multi-selection with its
+    /// toolbar (`connect`) or a selected link with its toolbar (`connect-link`).
+    pub(crate) fn connect_scene(&mut self, ctx: &Context) {
+        let folder = self.data.folder.clone();
+        self.data.library.hidden = true;
+        self.data.library.project = "Checkout flow".into();
+        self.data.items.clear();
+        self.data.links.clear();
+        let card = |id: u64, k: usize, x: f32, y: f32, w: f32, h: f32| {
+            let mut o = Item::new(id, k, x, y, folder.clone());
+            (o.w, o.h) = (w, h);
+            o
+        };
+        let mut note = card(1, NOTE, -640., -290., 260., 160.);
+        note.body = "One screen checkout. Keep the cart summary visible while paying.".into();
+        let mut image = card(2, IMAGE, -640., -20., 260., 200.);
+        image.body = "Reference.png".into();
+        // Run `paper` first; a missing capture shows as unavailable.
+        if let Ok(img) = image::open(Path::new(crate::terminal::root()).join("build/paper.png")) {
+            self.lib.images.insert(2, context::texture(ctx, img));
+        }
+        let mut sheet = card(3, SKETCH, -200., -320., 300., 220.);
+        let frame = [(20., 14.), (130., 14.), (130., 180.), (20., 180.), (20., 14.)];
+        let line = |a: (f32, f32), b: (f32, f32), n: usize| hand(n, |t| pos2(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t + 1.2 * (t * 5.).sin()));
+        for w in frame.windows(2) {
+            sheet.push_stroke(line(w[0], w[1], 10), pen(0, 1));
+        }
+        for (y, len) in [(40., 80.), (56., 52.)] {
+            sheet.push_stroke(line((34., y), (34. + len, y), 10), pen(0, 0));
+        }
+        sheet.push_stroke(line((34., 140.), (116., 140.), 12), Pen { color: 3, size: 2, marker: true });
+        sheet.push_stroke(line((48., 140.), (102., 140.), 8), pen(3, 1));
+        for y in [36., 70.] {
+            sheet.push_stroke(line((170., y), (280., y), 12), pen(0, 0));
+        }
+        sheet.push_stroke(line((170., 110.), (250., 110.), 10), pen(4, 1));
+        let mut items = vec![note, image, sheet];
+
+        let shape = |id: u64, k: usize, x: f32, y: f32, w: f32, h: f32, body: &str, color: u8| {
+            let mut o = Item::new(id, k, x, y, String::new());
+            (o.w, o.h) = (w, h);
+            o.body = body.into();
+            o.pen = pen(color, 1);
+            o.fill = 1;
+            o
+        };
+        items.push(shape(4, RECT, -280., 40., 150., 86., "Cart", 4));
+        items.push(shape(5, RECT, -40., 40., 150., 86., "Shipping", 4));
+        items.push(shape(6, RECT, 200., 40., 150., 86., "Payment", 4));
+        let mut paid = shape(7, ELLIPSE, 430., 28., 150., 110., "Paid", 3);
+        paid.fill = 2;
+        items.push(paid);
+        let bind = |to: u64| Some(Bind { to, at: [0.5, 0.5], precise: false });
+        let arrow = |id: u64, a: u64, b: u64, route: u8, body: &str| {
+            let mut o = Item::new(id, ARROW, 0., 0., String::new());
+            o.pen = pen(0, 1);
+            o.route = route;
+            o.binds = [bind(a), bind(b)];
+            o.body = body.into();
+            o.set_ends(pos2(0., 0.), pos2(100., 0.));
+            o
+        };
+        items.push(arrow(8, 2, 4, 1, ""));
+        items.push(arrow(9, 4, 5, 0, ""));
+        items.push(arrow(10, 5, 6, 0, ""));
+        items.push(arrow(11, 6, 7, 0, ""));
+        let mut proto = arrow(12, 4, 3, 1, "prototype");
+        proto.pen = pen(1, 1);
+        items.push(proto);
+        self.data.items = items;
+        self.data.links = vec![(1, 2), (1, 3)];
+        links::set_label(&mut self.data.items, (1, 3), "wireframe");
+        links::set_label(&mut self.data.items, (1, 2), "reference");
+        links::settle(&mut self.data.items);
+        self.data.next = 13;
+        if self.shot.starts_with("connect-link") {
+            self.ed.link = Some((1, 3));
+        } else if self.shot.starts_with("connect-edit") {
+            // One bound, curved arrow: filled end handles and the route row in the style panel.
+            self.ed.selected = vec![12];
+        } else {
+            // A group with one locked item: it shows its lock and stays out of group edits.
+            if let Some(paid) = self.data.items.iter_mut().find(|o| o.id == 7) {
+                paid.locked = true;
+            }
+            self.ed.selected = vec![5, 6, 7];
+        }
+    }
 }

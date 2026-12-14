@@ -341,8 +341,12 @@ fn bound_arrows_follow_unbind_and_undo() {
     let b = t.app.ed.selected[0];
 
     // An arrow dragged from inside one rectangle to inside the other binds both ends and
-    // starts and stops just outside their edges.
+    // starts and stops just outside their edges. "Curved" in the style panel bends it.
     t.key(Key::A, Modifiers::NONE);
+    t.idle(12);
+    let panel_left = t.r.right() - 18. - tools::PANEL_W;
+    t.click(pos2(panel_left + 10. + 90. + 44., 124. + 34. * 4. + 15.));
+    assert_eq!((t.app.ed.route, t.app.tool), (1, tools::shape_tool(ARROW)));
     t.press(&[t.at(60., 40.), t.at(200., 40.), t.at(360., 40.)]);
     assert_eq!(t.app.ed.bind_hint.map(|h| h.0), Some(b), "target highlighted while dragging");
     t.release(t.at(360., 40.));
@@ -351,6 +355,7 @@ fn bound_arrows_follow_unbind_and_undo() {
     assert_eq!(o.binds.map(|b| b.map(|b| b.to)), [Some(a), Some(b)]);
     let [s, e] = o.ends();
     assert!((s - pos2(128., 40.)).length() < 0.5 && (e - pos2(292., 40.)).length() < 0.5, "{s:?} {e:?}");
+    assert!(o.route == 1 && o.path().len() > 2, "curved");
     assert!(t.app.ed.bind_hint.is_none());
 
     // Moving b drags the arrow's end along; a's end stays bound.

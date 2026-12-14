@@ -893,6 +893,14 @@ impl App {
         let focus_edit = editing.is_some() && std::mem::take(&mut self.ed.focus_edit);
         let erasing = self.ed.erasing.clone();
         let cp = p.with_clip_rect(work);
+        // A hovered or selected arrow glows underneath itself, so the glow never covers its label.
+        let glow_selected = match self.ed.selected[..] {
+            [id] => Some(id),
+            _ => None,
+        };
+        let glow_hover = pick
+            .filter(|h| tool == SELECT && self.ed.idle() && !takeover && !self.ed.is(h.id))
+            .map(|h| h.id);
         for (index, o) in self.data.items.iter_mut().enumerate() {
             let id = o.id;
             let area = rects[&id];
@@ -908,6 +916,15 @@ impl App {
                     }
                 }
                 let area = Rect::from_min_size(area.min, vec2(o.w, o.h) * z);
+                let glow = if glow_selected == Some(id) {
+                    Some(0.18)
+                } else {
+                    (glow_hover == Some(id)).then_some(0.16)
+                };
+                if let Some(a) = glow.filter(|_| o.kind == ARROW) {
+                    let pts: Vec<Pos2> = o.path().into_iter().map(|q| area.min + (q - o.rect().min) * z).collect();
+                    cp.add(Shape::line(pts, Stroke::new(shapes::outline_width(o.pen) * z + 6., fade(th.accent, a))));
+                }
                 if o.kind == DRAWING {
                     let idx: Vec<usize> = erasing.iter().filter(|e| e.0 == id).map(|e| e.1).collect();
                     ink::paint(&cp, o, area.min, z, &idx);
@@ -1344,12 +1361,10 @@ impl App {
             .and_then(|h| self.data.items.iter().find(|o| o.id == h.id))
             .filter(|o| o.is_shape() || o.kind == IMAGE);
         self.ed.hover = hover.map(|o| o.id);
-        let path_on_screen = |o: &Item| o.path().into_iter().map(screen).collect::<Vec<Pos2>>();
         if let Some(o) = hover {
             let sr = Rect::from_min_size(screen(pos2(o.x, o.y)), vec2(o.w, o.h) * z);
-            if o.kind == ARROW {
-                fp.add(Shape::line(path_on_screen(o), Stroke::new(shapes::outline_width(o.pen) * z + 6., fade(th.accent, 0.16))));
-            } else {
+            // Arrows glow under themselves (item loop above).
+            if o.kind != ARROW {
                 fp.rect_stroke(sr.expand(4.), 6, Stroke::new(1.5_f32, fade(th.accent, 0.45)), StrokeKind::Middle);
             }
             if pick.is_some_and(|h| !h.soft) && !o.locked {
@@ -1361,11 +1376,12 @@ impl App {
         for o in &chosen {
             let frame = frame_of(o);
             if o.kind == ARROW && !many {
-                fp.add(Shape::line(path_on_screen(o), Stroke::new(shapes::outline_width(o.pen) * z + 6., fade(th.accent, 0.18))));
                 continue;
             }
             let rad = if o.is_shape() { 4 } else { (16. * z).clamp(4., 30.) as u8 };
-            fp.rect_stroke(frame, rad, Stroke::new(if many { 1.2_f32 } else { 1.6 }, th.accent), StrokeKind::Middle);
+            // In a group the dashed frame leads; each item keeps a quieter outline.
+            let stroke = if many { Stroke::new(1.0_f32, fade(th.accent, 0.55)) } else { Stroke::new(1.6_f32, th.accent) };
+            fp.rect_stroke(frame, rad, stroke, StrokeKind::Middle);
         }
         if many && group.is_positive() {
             for side in [
@@ -1471,7 +1487,8 @@ impl App {
         }
         self.label_field(ui, &rects, z, work);
         for (id, frame) in locked {
-            let c = frame.right_top();
+            // Tucked inside the frame's corner, clear of the group handles.
+            let c = frame.right_top() + vec2(-12., 12.);
             if !work.contains(c) {
                 continue;
             }
@@ -1480,10 +1497,10 @@ impl App {
                 .tip("Locked")
                 .hint("Click to unlock")
                 .key("Shift+L")
-                .radius(11)
-                .sizes(12., 12.)
+                .radius(10)
+                .sizes(11., 12.)
                 .id(("unlock", id))
-                .show(ui, Rect::from_center_size(c, vec2(22., 22.)))
+                .show(ui, Rect::from_center_size(c, vec2(20., 20.)))
                 .clicked()
             {
                 if let Some(o) = self.item_mut(id) {
@@ -1516,6 +1533,8 @@ impl App {
         let th = t();
         let at = links::bezier(&links::link_ctrl(*ra, *rb), 0.5);
         if !work.contains(at) {
+            // Scrolled out of view: keep editing; the field comes back with the link.
+            self.ed.label = Some((l, text, focus));
             return;
         }
         let size = links::label_size(z);

@@ -26,6 +26,7 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Undo", "Ctrl+Z"),
             ("Redo", "Ctrl+Y"),
             ("Duplicate", "Ctrl+D"),
+            ("Lock, unlock", "Shift+L"),
             ("Cancel, deselect", "Esc"),
         ],
     ),

@@ -935,33 +935,37 @@ impl App {
         }
         let th = t();
         let has = self.ed.link.is_some_and(|l| links::label_of(&self.data.items, l).is_some());
-        let size = vec2(2. * 92. + 10., 38.);
-        let y = if at.y - 30. - size.y > work.top() + 8. { at.y - 30. - size.y } else { at.y + 30. };
+        // Compact, so it fits between the two items of a short link.
+        const B: f32 = 30.;
+        let size = vec2(2. * B + 10., B + 10.);
+        let y = if at.y - 24. - size.y > work.top() + 8. { at.y - 24. - size.y } else { at.y + 24. };
         let bar = Rect::from_min_size(pos2(at.x - size.x / 2., y + (1. - shown) * 5.), size);
         ui.scope(|ui| {
             ui.multiply_opacity(shown);
             let p = ui.painter().clone();
             elevated(&p, bar, 12, th.surface, th.line_soft, 2);
             ui.interact(bar, Id::new("link-toolbar-bg"), Sense::click_and_drag());
-            let cell = |i: f32| rr(bar.left() + 5. + 92. * i, bar.top() + 4., 92., 30.);
-            if Btn::new("tag", if has { "Edit label" } else { "Add label" })
-                .tip("Label this link")
+            let cell = |i: f32| rr(bar.left() + 5. + B * i, bar.top() + 5., B, B);
+            if Btn::icon("tag")
+                .tone(Tone::Ghost)
+                .tip(if has { "Edit label" } else { "Add label" })
                 .hint("Or double-click the link")
                 .key("Enter")
                 .radius(8)
-                .sizes(15., 12.5)
+                .sizes(16., 13.)
                 .id("link-label")
                 .show(ui, cell(0.))
                 .clicked()
             {
                 self.edit_label();
             }
-            if Btn::new("unlink", "Remove")
+            if Btn::icon("unlink")
+                .tone(Tone::Ghost)
                 .tip("Remove link")
                 .hint("Ctrl+Z restores it")
                 .key("Delete")
                 .radius(8)
-                .sizes(15., 12.5)
+                .sizes(16., 13.)
                 .id("link-remove")
                 .show(ui, cell(1.))
                 .clicked()
