@@ -338,22 +338,17 @@ impl App {
     pub fn preview(&mut self, ui: &mut Ui, pos: Pos2, b: u64) {
         let ids = self.data.connected(b);
         let p = ui.painter().clone();
-        text(
-            &p,
-            pos + vec2(24., 33.),
-            &format!("{} linked item{} → {}", ids.len(), if ids.len() == 1 { "" } else { "s" }, self.find(b).name()),
-            20.,
-            INK,
-            true,
-        );
-        text(
-            &p,
-            pos + vec2(24., 66.),
-            &self.find(b).folder.chars().take(58).collect::<String>(),
-            13.,
-            SOFT,
-            false,
-        );
+        let th = t();
+        let ctx = ui.ctx().clone();
+        let title = format!("{} linked item{} → {}", ids.len(), if ids.len() == 1 { "" } else { "s" }, self.find(b).name());
+        text(&p, pos + vec2(24., 33.), &crate::chrome::fit_text(&ctx, &title, 20., true, 372.), 20., th.ink, true);
+        // The working directory, shortened in the middle so the last folder stays readable.
+        let folder = middle_path(&ctx, &self.find(b).folder, 13., 424.);
+        let shown = text_rect(&p, pos + vec2(24., 66.), &folder, 13., th.muted);
+        if folder != self.find(b).folder {
+            let full = self.find(b).folder.clone();
+            ui.interact(shown, Id::new(("send-folder", b)), Sense::hover()).on_hover_text(full);
+        }
         ui.scope_builder(
             UiBuilder::new().max_rect(Rect::from_min_size(pos + vec2(23., 86.), vec2(424., 201.))),
             |ui| {
@@ -366,7 +361,7 @@ impl App {
                             ui.label(
                                 RichText::new(format!("{}  ·  #{}", o.category(), id))
                                     .strong()
-                                    .color(GREEN),
+                                    .color(th.accent),
                             );
                             match o.kind {
                                 k if k >= RECT && k != DRAWING => {
@@ -410,16 +405,43 @@ impl App {
             pos + vec2(24., 309.),
             "Creates files here and sends to the current CLI. Check the prompt.",
             13.,
-            SOFT,
+            th.muted,
             false,
         );
-        ui.put(
-            Rect::from_min_size(pos + vec2(24., 325.), vec2(423., 43.)),
-            TextEdit::singleline(&mut self.task)
-                .margin(9.)
-                .font(FontId::proportional(14.)),
-        );
+        crate::dialogs::field(ui, Rect::from_min_size(pos + vec2(24., 325.), vec2(423., 43.)), &mut self.task, "What should the agent do with it?");
     }
+}
+/// Draws one line of text left-aligned at `at` (vertically centered) and returns its rect.
+fn text_rect(p: &Painter, at: Pos2, s: &str, size: f32, col: Color32) -> Rect {
+    p.text(at, Align2::LEFT_CENTER, s, font(size, false), col)
+}
+/// Shortens a path to `max_w` points by cutting characters out of its middle, keeping the
+/// start (drive or root) and the last folder whole: `C:/Projects/…/checkout/web`.
+pub fn middle_path(ctx: &Context, path: &str, size: f32, max_w: f32) -> String {
+    if measure(ctx, path, size, false) <= max_w {
+        return path.to_string();
+    }
+    let chars: Vec<char> = path.chars().collect();
+    // The tail starts at the separator before the last folder.
+    let trimmed = path.trim_end_matches(['/', '\\']).chars().count();
+    let tail_at = chars[..trimmed].iter().rposition(|c| *c == '/' || *c == '\\').unwrap_or(0);
+    let tail: String = chars[tail_at..].iter().collect();
+    for head in (1..tail_at).rev() {
+        let s = format!("{}…{tail}", chars[..head].iter().collect::<String>());
+        if measure(ctx, &s, size, false) <= max_w {
+            return s;
+        }
+    }
+    // Even the last folder is too long: keep its end, where names differ most.
+    let mut n = tail.chars().count();
+    while n > 1 {
+        n -= 1;
+        let s: String = std::iter::once('…').chain(tail.chars().skip(tail.chars().count() - n)).collect();
+        if measure(ctx, &s, size, false) <= max_w {
+            return s;
+        }
+    }
+    "…".into()
 }
 pub fn texture(ctx: &Context, img: image::DynamicImage) -> TextureHandle {
     let img = if img.width().max(img.height()) > 1600 {
@@ -436,4 +458,24 @@ pub fn texture(ctx: &Context, img: image::DynamicImage) -> TextureHandle {
         ),
         TextureOptions::LINEAR,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn long_folders_keep_their_last_folder() {
+        let ctx = Context::default();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            let short = "C:/Projects/checkout";
+            assert_eq!(middle_path(ctx, short, 13., 424.), short);
+            let long = "C:/Projects/clients/acme/2026/web-platform/packages/checkout-redesign";
+            let cut = middle_path(ctx, long, 13., 240.);
+            assert!(cut.starts_with("C:/") && cut.contains('…') && cut.ends_with("/checkout-redesign"), "{cut}");
+            assert!(measure(ctx, &cut, 13., false) <= 240.);
+            let deep = "C:\\x\\a-very-long-folder-name-that-is-wider-than-the-whole-dialog-on-its-own";
+            let cut = middle_path(ctx, deep, 13., 120.);
+            assert!(cut.starts_with('…') && cut.ends_with("own") && measure(ctx, &cut, 13., false) <= 120., "{cut}");
+        });
+    }
 }

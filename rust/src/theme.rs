@@ -222,8 +222,11 @@ pub const AGENTS_NIGHT: Agents = Agents {
 pub(crate) const PAPER: Color32 = LIGHT.paper;
 #[cfg(test)]
 pub(crate) const CARD: Color32 = LIGHT.surface;
+#[allow(dead_code)]
 pub(crate) const INK: Color32 = LIGHT.ink;
+#[allow(dead_code)]
 pub(crate) const SOFT: Color32 = LIGHT.muted;
+#[allow(dead_code)]
 pub(crate) const GREEN: Color32 = LIGHT.accent;
 
 /// Spacing scale.
@@ -813,10 +816,13 @@ pub(crate) fn apply_visuals(ctx: &Context) {
 ///
 /// Migrated to `t()` (no longer need the remap): theme, chrome, palette, help, settings,
 /// welcome, toast, minimap, dialogs, library (sidebar, rows, menus, search, trash, canvas
-/// items, drag ghost) and export (always Paper, by design). Still painting legacy Paper
-/// colors (`CARD`, `INK`… or Paper rgb literals), so still remapped: canvas, tools (style
-/// panel), shapes, ink, agent, context, crew, flow, workspace and terminal. When those
-/// migrate, this table and `remap_legacy` can go.
+/// items, drag ghost), export (always Paper, by design) and the agent modules: terminal
+/// (its screen sits on `t().terminal`, dark in both themes), crew, relay, flow, agent,
+/// context and workspace (identity colors in `t().agents`). No module outside theme.rs
+/// reads the legacy aliases any more. Still listed as remapped, pending a check by their
+/// owners: canvas, tools (style panel), shapes and ink. Night captures of the board, ink,
+/// tools, connect, dialogs, picker and agents render identically with this pass switched
+/// off, so once those four are confirmed this table and `remap_legacy` can go.
 fn legacy_pairs() -> &'static [(Color32, Color32)] {
     static PAIRS: OnceLock<Vec<(Color32, Color32)>> = OnceLock::new();
     PAIRS.get_or_init(|| {
@@ -990,5 +996,18 @@ mod tests {
         assert_eq!(split_keys("Ctrl+Shift+P"), vec!["Ctrl", "Shift", "P"]);
         assert_eq!(split_keys("+"), vec!["+"]);
         assert!(split_keys("").is_empty());
+    }
+    #[test]
+    fn agent_identity_reads_in_both_themes() {
+        for th in [LIGHT, NIGHT] {
+            let a = th.agents;
+            for (i, c) in a.role.iter().chain([&a.ask]).enumerate() {
+                assert!(contrast(*c, th.raised) >= 3., "role/ask {i} on raised, dark={}", th.dark);
+            }
+            for (i, c) in a.provider.iter().enumerate() {
+                assert!(contrast(a.provider_ink, *c) >= 3., "provider {i} mark, dark={}", th.dark);
+            }
+            assert_eq!(a.pane[0], th.accent, "the first pane accent is the theme accent");
+        }
     }
 }

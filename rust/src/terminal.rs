@@ -5,6 +5,7 @@
 //! bold, italic, underline and inverse, a blinking cursor, mouse selection, scrollback with
 //! an auto-hiding scrollbar, and an overlay to restart an exited session. [`Terminal::status`]
 //! derives Starting, Working, Needs input, Idle or Exited from the screen and process state.
+use crate::theme::{fade, mix, t, NIGHT};
 use eframe::egui::{text::LayoutJob, *};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::{
@@ -912,7 +913,7 @@ impl Terminal {
                         .interact(pill, Id::new(("term-live", id)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
                     let hover = crate::motion::fade(&ctx, jump.id.with("h"), jump.hovered(), 0.11);
-                    p.rect_filled(pill, pill.height() / 2., Color32::from_rgb(58, 66, 58).gamma_multiply(0.92 + hover * 0.08));
+                    p.rect_filled(pill, pill.height() / 2., fade(mix(t().terminal, FG, 0.16 + hover * 0.06), 0.96));
                     p.rect_stroke(pill, pill.height() / 2., (1., Color32::from_white_alpha((40. + 50. * hover) as u8)), StrokeKind::Inside);
                     p.galley(pill.min + vec2(10. * z, 4. * z), g, FG);
                     if jump.clicked() {
@@ -1312,6 +1313,8 @@ fn joins_run(s: &str) -> bool {
 fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32)>, cursor: Cursor) {
     let (rows, cols) = (m.rows.min(s.size().0), m.cols.min(s.size().1));
     let cursor_at = s.cursor_position();
+    // Default cells show the pane body (t().terminal) underneath; it stays dark in both themes.
+    let base = t().terminal;
     for row in 0..rows {
         let y = m.origin.y + row as f32 * m.h;
         let abs = sel.map(|(_, off)| row as i32 - off);
@@ -1326,9 +1329,9 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
                     if selected {
                         return Some(SELECT);
                     }
-                    let (fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), DARK, false));
+                    let (fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), base, false));
                     let bg = if c.inverse() { fg } else { bg };
-                    (bg != DARK).then_some(bg)
+                    (bg != base).then_some(bg)
                 });
             if run.map(|r| r.1) != bg || col == cols {
                 if let Some((start, fill)) = run.take() {
@@ -1365,9 +1368,9 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
                 continue;
             }
             let text = c.contents();
-            let (mut fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), DARK, false));
+            let (mut fg, bg) = (color(c.fgcolor(), FG, c.bold()), color(c.bgcolor(), base, false));
             if c.inverse() {
-                fg = if bg == DARK { DARK } else { bg };
+                fg = bg;
             }
             let format = text::TextFormat {
                 font_id: if c.bold() { m.bold.clone() } else { m.regular.clone() },
@@ -1416,7 +1419,7 @@ fn draw(p: &Painter, m: &Metrics, s: &vt100::Screen, sel: Option<(Selection, i32
             if cursor == Cursor::Block {
                 p.rect_filled(cell, 1.5, CURSOR);
                 if let Some(c) = s.cell(row, cursor_at.1).filter(|c| c.has_contents()) {
-                    p.text(cell.center(), Align2::CENTER_CENTER, c.contents(), m.regular.clone(), DARK);
+                    p.text(cell.center(), Align2::CENTER_CENTER, c.contents(), m.regular.clone(), base);
                 }
             } else {
                 p.rect_stroke(cell.shrink(0.5), 1.5, (1., CURSOR.gamma_multiply(0.75)), StrokeKind::Inside);
@@ -1507,12 +1510,13 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
         p.rect_filled(
             band,
             CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 },
-            Color32::from_rgba_premultiplied(20, 22, 20, 235),
+            fade(mix(t().terminal, Color32::BLACK, 0.25), 0.94),
         );
         p.line_segment([band.left_top(), band.right_top()], (1., Color32::from_white_alpha(22)));
     }
     let bad = matches!(exited, Some(Some(c)) if c != 0 && c != 0xC000_013A);
-    let dot = if bad { Color32::from_rgb(246, 119, 103) } else { Color32::from_rgb(152, 156, 145) };
+    // The band is always dark: Night paper tokens read on it in both themes.
+    let dot = if bad { NIGHT.danger } else { NIGHT.faint };
     // Two choices: Continue (primary) and New session. Labels shorten in narrow panes.
     let wide = band.width() >= 600. * s;
     let (go_label, go_w, new_label, new_w) = if wide {
@@ -1548,10 +1552,10 @@ fn overlay(ui: &mut Ui, p: &Painter, body: Rect, z: f32, exited: Option<Option<u
     if exited.is_some() {
         p.circle_filled(text_at + vec2(4. * s, -8. * s), 4. * s, dot);
         p.text(text_at + vec2(16. * s, -8. * s), Align2::LEFT_CENTER, fit(title, 14. * s), FontId::new(14. * s, FontFamily::Name("bold".into())), FG);
-        p.text(text_at + vec2(16. * s, 11. * s), Align2::LEFT_CENTER, fit(&detail, 12. * s), FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
+        p.text(text_at + vec2(16. * s, 11. * s), Align2::LEFT_CENTER, fit(&detail, 12. * s), FontId::proportional(12. * s), NIGHT.muted);
     } else {
         p.text(text_at - vec2(0., 10. * s), Align2::CENTER_CENTER, title, FontId::new(15. * s, FontFamily::Name("bold".into())), FG);
-        p.text(text_at + vec2(0., 12. * s), Align2::CENTER_CENTER, detail, FontId::proportional(12. * s), Color32::from_rgb(176, 178, 166));
+        p.text(text_at + vec2(0., 12. * s), Align2::CENTER_CENTER, detail, FontId::proportional(12. * s), NIGHT.muted);
     }
     if !resume {
         return (dark_button(ui, p, button, icon, label, Id::new(("term-restart", id)), s).clicked(), false);
@@ -1577,6 +1581,7 @@ fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id,
     let res = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    crate::ux::stop(ui, &res);
     let hover = crate::motion::fade(ui.ctx(), id.with("h"), res.hovered(), 0.11);
     let down = crate::motion::fade(ui.ctx(), id.with("d"), res.is_pointer_button_down_on(), 0.07);
     let r = r.shrink(down * 1.5);
@@ -1591,7 +1596,7 @@ fn dark_tone(ui: &mut Ui, p: &Painter, r: Rect, icon: &str, label: &str, id: Id,
         FG
     };
     if res.has_focus() {
-        p.rect_stroke(r.expand(2.), 11. * s, (1.5, CURSOR), StrokeKind::Outside);
+        crate::theme::focus_ring(p, r, (9. * s) as u8, NIGHT.accent);
     }
     let w = ui.ctx().fonts(|f| f.layout_no_wrap(label.to_string(), FontId::new(14. * s, FontFamily::Name("bold".into())), FG).size().x);
     // Center icon and label together.

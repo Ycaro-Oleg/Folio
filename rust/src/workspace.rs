@@ -471,27 +471,11 @@ fn crew_rows(ui: &mut Ui, r: Rect, members: &[crew::Member], ready: &[Found; 4])
         ui.interact(row, Id::new(("crew-row", i)), Sense::hover()).on_hover_text(tip);
     }
 }
-/// Terminal pane accents on Paper. Prefer [`tint`], which also follows Night paper.
-pub const TINT: [Color32; 5] = [
-    GREEN,
-    Color32::from_rgb(63, 108, 185),
-    Color32::from_rgb(147, 85, 169),
-    Color32::from_rgb(194, 94, 49),
-    Color32::from_rgb(74, 80, 83),
-];
-/// Accent color of a terminal pane in the active theme. The first follows the theme accent.
+/// Terminal pane accents on Paper, for exports and the minimap. Prefer [`tint`].
+pub const TINT: [Color32; 5] = theme::AGENTS_LIGHT.pane;
+/// Accent color of a terminal pane in the active theme. The first is the theme accent.
 pub fn tint(i: usize) -> Color32 {
-    let i = i.min(4);
-    if !t().dark {
-        return TINT[i];
-    }
-    match i {
-        0 => t().accent,
-        1 => Color32::from_rgb(132, 166, 230),
-        2 => Color32::from_rgb(196, 146, 214),
-        3 => Color32::from_rgb(230, 146, 104),
-        _ => Color32::from_rgb(160, 166, 170),
-    }
+    t().agents.pane[i.min(4)]
 }
 impl App {
     pub fn open_setup(&mut self, settings: bool) {
@@ -794,7 +778,7 @@ impl App {
                     }
                     // Preview: the terminal screen stays dark in both themes.
                     let preview = f(19., 404., 462., 89.);
-                    p.rect_filled(preview, 12, terminal::DARK);
+                    p.rect_filled(preview, 12, th.terminal);
                     let accent = if chosen == CREW { tint(1) } else { tint(m.tint) };
                     p.rect_filled(f(19., 404., 5., 89.), 2, accent);
                     p.text(
