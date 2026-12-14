@@ -21,11 +21,18 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ellipse", "O"),
             ("Arrow", "A"),
             ("Text", "T"),
+            ("Frame", "F"),
         ],
     ),
     (
         "Create",
-        &[("New note", "N"), ("New sketch", "S"), ("Paste", "Ctrl+V"), ("Edit shape label", "Enter")],
+        &[
+            ("New note", "N"),
+            ("New sketch", "S"),
+            ("Paste", "Ctrl+V"),
+            ("Edit shape label", "Enter"),
+            ("Frame selection", "Ctrl+Alt+F"),
+        ],
     ),
     (
         "Edit",
@@ -47,6 +54,8 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Fit board", "Shift+1"),
             ("Zoom to selection", "Shift+2"),
             ("Grid snap", "Ctrl+'"),
+            ("Find on canvas", "Ctrl+F"),
+            ("Go to next frame", "Shift+F"),
             ("Interface scale", "Ctrl+= / Ctrl+-"),
         ],
     ),
@@ -231,6 +240,7 @@ mod tests {
                     m.command = true;
                 }
                 "Shift" => m.shift = true,
+                "Alt" => m.alt = true,
                 "Del" => key = Some(Key::Delete),
                 "Esc" => key = Some(Key::Escape),
                 "'" => key = Some(Key::Quote),
@@ -271,7 +281,7 @@ mod tests {
                     let mut a = fresh();
                     let ok = match (*what, alt) {
                         ("Select", k) | ("Hand", k) | ("Pen", k) | ("Eraser", k) | ("Link", k) | ("Rectangle", k)
-                        | ("Ellipse", k) | ("Arrow", k) | ("Text", k) => {
+                        | ("Ellipse", k) | ("Arrow", k) | ("Text", k) | ("Frame", k) => {
                             a.tool = if k == "V" { PEN } else { SELECT };
                             run(&mut a, chord(k));
                             let want = match k {
@@ -283,6 +293,7 @@ mod tests {
                                 "R" => T_RECT,
                                 "O" => T_ELLIPSE,
                                 "A" => T_ARROW,
+                                "F" => T_FRAME,
                                 _ => T_TEXT,
                             };
                             a.tool == want
@@ -315,6 +326,26 @@ mod tests {
                             a.ed.editing == Some(900)
                         }
                         // A new note takes text focus, so undo and redo use a deletion instead.
+                        ("Frame selection", k) => {
+                            let id = a.data.items.iter().find(|o| o.kind == NOTE).map(|o| o.id).unwrap();
+                            a.ed.selected = vec![id];
+                            run(&mut a, chord(k));
+                            let note = a.find(id).rect();
+                            a.data.items.iter().any(|o| o.kind == crate::model::FRAME && o.rect().contains_rect(note.expand(40.)))
+                                && a.ed.selected.len() == 1
+                        }
+                        ("Find on canvas", k) => {
+                            run(&mut a, chord(k));
+                            a.ed.find.open && ctx.memory(|m| m.has_focus(Id::new("find-field")))
+                        }
+                        ("Go to next frame", k) => {
+                            let mut f = Item::new(950, crate::model::FRAME, 900., 600., String::new());
+                            f.label = "Later".into();
+                            a.data.items.push(f);
+                            a.ed.goal = None;
+                            run(&mut a, chord(k));
+                            a.ed.selected == vec![950] && (a.ed.goal.is_some() || a.ed.glide.is_some())
+                        }
                         ("Undo", k) => {
                             let n = notes(&a);
                             a.ed.selected = vec![a.data.items.iter().find(|o| o.kind == NOTE).unwrap().id];

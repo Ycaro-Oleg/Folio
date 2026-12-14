@@ -115,6 +115,8 @@ pub(crate) const ARROW: usize = 9;
 pub(crate) const TEXT: usize = 10;
 /// Free-hand ink drawn on the board outside any sketch sheet.
 pub(crate) const DRAWING: usize = 11;
+/// Titled region that organizes the board; its title lives in `label` (see frame.rs).
+pub(crate) const FRAME: usize = 12;
 /// Space kept around ink and arrow geometry inside their bounding box.
 pub(crate) const PAD: f32 = 14.;
 
@@ -129,6 +131,7 @@ pub(crate) fn glyph(kind: usize) -> &'static str {
         ARROW => "move-up-right",
         TEXT => "type",
         DRAWING => "pencil",
+        FRAME => "frame",
         _ => "square-terminal",
     }
 }
@@ -156,10 +159,11 @@ impl Item {
             }
             TEXT => "Text",
             DRAWING => "Drawing",
+            FRAME => "Frame",
             k => NAMES.get(k).copied().unwrap_or("Item"),
         }
     }
-    /// Drawn straight on the board without a card header: shapes, arrows, text and ink.
+    /// Drawn straight on the board without a card header: shapes, arrows, text, ink and frames.
     pub(crate) fn is_shape(&self) -> bool {
         self.kind >= RECT
     }
@@ -174,6 +178,7 @@ impl Item {
             ELLIPSE => (180., 130.),
             ARROW | DRAWING => (2. * PAD, 2. * PAD),
             TEXT => (36., 34.),
+            FRAME => (crate::frame::DEFAULT.x, crate::frame::DEFAULT.y),
             _ => (600., 412.),
         };
         Self {

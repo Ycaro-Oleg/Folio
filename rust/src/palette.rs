@@ -116,6 +116,12 @@ pub enum Cmd {
     Scale(i8),
     WhatsNew,
     Library(library::LibCmd),
+    /// Frames and find (frame.rs, find.rs).
+    NewFrame,
+    FrameSelection,
+    NextFrame,
+    GoFrame(u64),
+    Find,
 }
 pub struct Entry {
     pub cmd: Cmd,
@@ -202,6 +208,8 @@ impl App {
         ] {
             add(Cmd::Dock(Act::Tool(tool)), name.into(), "Tools", icon, key, words);
         }
+        add(Cmd::NewFrame, "New frame".into(), "Create", "frame", "", "region section area group title");
+        add(Cmd::FrameSelection, "Frame selection".into(), "Create", "square-dashed", "Ctrl+Alt+F", "wrap group section region");
         add(Cmd::Paste, "Paste screenshot".into(), "Create", "clipboard", "Ctrl+V", "image clipboard");
         for (a, title, icon, key, words) in self.arrange_commands() {
             add(Cmd::Arrange(a), title, "Arrange", icon, key, words);
@@ -215,6 +223,11 @@ impl App {
         add(Cmd::Back, "Send to back".into(), "Edit", "send-to-back", "[", "order lower bottom");
         add(Cmd::Fit, "Fit board".into(), "View", "maximize", "Shift+1", "zoom all overview");
         add(Cmd::ZoomSelection, "Zoom to selection".into(), "View", "focus", "Shift+2", "frame selected");
+        add(Cmd::Find, "Find on canvas".into(), "View", "search", "Ctrl+F", "search text label title name note");
+        add(Cmd::NextFrame, "Go to next frame".into(), "View", "frame", "Shift+F", "jump navigate section region");
+        for (id, name) in self.frames_in_order() {
+            add(Cmd::GoFrame(id), format!("Go to frame: {name}"), "Frames", "frame", "", "jump navigate section region");
+        }
         add(Cmd::ZoomIn, "Zoom in".into(), "View", "zoom-in", "", "bigger magnify");
         add(Cmd::ZoomOut, "Zoom out".into(), "View", "zoom-out", "", "smaller");
         add(Cmd::ZoomReset, "Zoom to 100%".into(), "View", "scan-search", "", "actual size reset");
@@ -384,6 +397,11 @@ impl App {
             }
             Cmd::WhatsNew => self.ux.whats_new = true,
             Cmd::Library(c) => self.library_cmd(c, ctx, r),
+            Cmd::NewFrame => self.new_frame(),
+            Cmd::FrameSelection => self.frame_selection(),
+            Cmd::NextFrame => self.next_frame(r),
+            Cmd::GoFrame(id) => self.go_frame(id, r),
+            Cmd::Find => self.open_find(),
         }
     }
     /// Zooms around the center of the visible board.
@@ -694,6 +712,7 @@ mod tests {
             "Import .folio", "Rename project", "Find a project", "New project", "New folder", "Move project to trash",
             "Show library", "Move library to the", "Switch to", "Reduce motion", "Bigger interface",
             "Smaller interface", "Reset interface scale", "Keyboard shortcuts", "What's new", "Settings",
+            "Frame tool", "New frame", "Frame selection", "Find on canvas", "Go to next frame",
         ] {
             assert!(has(want), "palette is missing {want:?}: {titles:?}");
         }

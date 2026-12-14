@@ -229,13 +229,15 @@ impl App {
     }
     /// Move the selection, starting from board position `from`. Locked items stay.
     fn begin_move(&mut self, from: Pos2) {
-        let start: Vec<(u64, f32, f32)> = self
+        let mut start: Vec<(u64, f32, f32)> = self
             .data
             .items
             .iter()
             .filter(|o| self.ed.is(o.id) && !o.locked)
             .map(|o| (o.id, o.x, o.y))
             .collect();
+        // Frames carry everything inside them.
+        frame::carry(&self.data.items, &mut start);
         if start.is_empty() {
             self.notice = "Locked · Shift+L unlocks".into();
             return;
@@ -266,7 +268,9 @@ impl App {
     }
     /// What an arrow end at `wp` would bind to: the binding and the hint to show.
     fn bind_here(&self, wp: Pos2, skip: u64, precise: bool, z: f32) -> (Option<Bind>, Option<(u64, Option<Pos2>)>) {
-        let Some(o) = links::target(&self.data.items, wp, skip, 8. / z).and_then(|id| self.data.items.iter().find(|o| o.id == id)) else {
+        let Some(o) = links::target(&self.data.items, wp, skip, 8. / z)
+            .or_else(|| frame::bind_target(&self.data.items, wp, skip, 8. / z))
+            .and_then(|id| self.data.items.iter().find(|o| o.id == id)) else {
             return (None, None);
         };
         let b = links::bind_at(o, wp, precise, 14. / z);
@@ -563,7 +567,8 @@ impl App {
                         }
                     }
                 }
-                k if k >= RECT => {
+                // Frames are organization, never erased by a stroke across their border.
+                k if k >= RECT && k != FRAME => {
                     let steps = ((b - a).length() / (reach * 0.8)).ceil().clamp(1., 64.) as usize;
                     if (0..=steps).any(|s| {
                         let q = a + (b - a) * (s as f32 / steps as f32);
@@ -610,6 +615,9 @@ impl App {
         self.dirty = true;
     }
     fn create_shape(&mut self, kind: usize, from: Pos2, to: Pos2, z: f32, binds: [Option<Bind>; 2]) {
+        if kind == FRAME {
+            return self.create_frame(from, to, z);
+        }
         let mut o = Item::new(self.data.next, kind, 0., 0., self.data.folder.clone());
         o.pen = self.ed.shape_pen;
         if kind == ARROW {
@@ -764,13 +772,15 @@ impl App {
 
         // What the pointer is over. A shape drawn on top of a card takes the pointer there.
         let live = work.contains(pointer) && !dock.contains(pointer);
-        let pick = live
-            .then(|| selection::hit(&self.data.items, world(pointer), PICK / z))
-            .flatten();
+        // Empty space inside a frame is paper for hover and clicks (frame.rs).
+        let pick = live.then(|| self.pick_solid(world(pointer), PICK / z)).flatten();
         let over = pick
             .filter(|h| !h.soft)
             .and_then(|h| self.data.items.iter().position(|o| o.id == h.id && o.is_shape()));
         let takeover = takes_surface(tool) && self.dialog.is_none();
+
+        // Frames, behind the links and every item.
+        self.paint_frames(&p.with_clip_rect(work), origin, work, pick.map(|h| h.id));
 
         // Links, under the items. Labels sit on top of the items further down.
         let pills: Vec<(Rect, (u64, u64), String, [Pos2; 4])> = self
@@ -821,7 +831,7 @@ impl App {
         if !takeover && tool == SELECT {
             if bg.drag_started_by(PointerButton::Primary) {
                 let from = world(press);
-                match selection::hit(&self.data.items, from, PICK / z) {
+                match self.pick_at(from, PICK / z) {
                     Some(h) if !h.soft || self.ed.is(h.id) => {
                         if !self.ed.is(h.id) {
                             self.ed.select(h.id, shift);
@@ -842,7 +852,7 @@ impl App {
                 self.end_edit();
             }
             if bg.clicked() {
-                match (selection::hit(&self.data.items, world(pointer), PICK / z), link_hover) {
+                match (self.pick_solid(world(pointer), PICK / z), link_hover) {
                     (_, Some(l)) if pills.iter().any(|(pill, k, ..)| *k == l && pill.contains(pointer)) => self.choose_link_line(l),
                     (Some(h), _) if shift => self.ed.toggle(h.id),
                     (Some(h), _) => self.ed.select(h.id, false),
@@ -857,7 +867,7 @@ impl App {
                 self.source = None;
             }
             if bg.double_clicked() {
-                match (selection::hit(&self.data.items, world(pointer), PICK / z), link_hover) {
+                match (self.pick_solid(world(pointer), PICK / z), link_hover) {
                     (_, Some(l)) if pills.iter().any(|(pill, k, ..)| *k == l && pill.contains(pointer)) => {
                         self.choose_link_line(l);
                         self.edit_label();
@@ -891,6 +901,11 @@ impl App {
         let mut done_edit = None;
         let editing = self.ed.editing;
         let focus_edit = editing.is_some() && std::mem::take(&mut self.ed.focus_edit);
+        let (frame_link, frame_done) = self.frame_widgets(ui, origin, work, tool, focus_edit);
+        link = link.or(frame_link);
+        if frame_done {
+            done_edit = editing;
+        }
         let erasing = self.ed.erasing.clone();
         let cp = p.with_clip_rect(work);
         // A hovered or selected arrow glows underneath itself, so the glow never covers its label.
@@ -904,6 +919,9 @@ impl App {
         for (index, o) in self.data.items.iter_mut().enumerate() {
             let id = o.id;
             let area = rects[&id];
+            if o.kind == FRAME {
+                continue; // Painted behind everything (frame.rs).
+            }
             if !work.intersects(area) && editing != Some(id) {
                 continue;
             }
@@ -1326,7 +1344,7 @@ impl App {
                     }
                     HAND => self.ed.gesture = Gesture::Pan,
                     t => {
-                        if let Some(kind) = shape_kind(t) {
+                        if let Some(kind) = shape_kind(t).or((t == T_FRAME).then_some(FRAME)) {
                             let (b0, _) = if kind == ARROW { self.bind_here(from, u64::MAX, alt, z) } else { (None, None) };
                             let from = if self.ed.grid && b0.is_none() {
                                 pos2(selection::to_grid(from.x), selection::to_grid(from.y))
@@ -1432,6 +1450,7 @@ impl App {
                 ink::stroke(&mut m, &live, *pen, at, z, aa, false);
                 p.with_clip_rect(clip).add(Shape::mesh(m));
             }
+            Gesture::Create { kind: FRAME, from, to, .. } => frame::preview(&fp, Rect::from_two_pos(screen(*from), screen(*to)), z),
             Gesture::Create { kind, from, to, binds } => {
                 let mut o = Item::new(0, *kind, 0., 0., String::new());
                 o.pen = self.ed.shape_pen;
@@ -1475,6 +1494,8 @@ impl App {
         if tool == ERASER && live && !self.ed.middle {
             fp.circle(pointer, 7., fade(th.surface, 0.6), Stroke::new(1.3_f32, th.muted));
         }
+        let pill_rects: Vec<(Rect, (u64, u64))> = pills.iter().map(|(r, l, ..)| (*r, *l)).collect();
+        self.paint_find(&fp, origin, &pill_rects);
         let kinds: HashMap<u64, usize> = self.data.items.iter().map(|o| (o.id, o.kind)).collect();
         flow::overlay(&cp, &mut self.crew, &rects, &kinds, z, ctx.input(|i| i.time));
 

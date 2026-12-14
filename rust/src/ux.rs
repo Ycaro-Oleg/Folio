@@ -450,6 +450,9 @@ impl App {
             self.ux.settings = false;
         } else if self.lib.close_menu() {
         } else if self.crew.popover.take().is_some() {
+        } else if self.ed.find.open && (self.ed.find.focused || !self.ux.typing_last) {
+            // The find bar, unless another text field has the keyboard.
+            self.ed.find.close();
         } else if self.ux.whats_new {
             self.dismiss_whats_new();
         } else if self.ux.typing_last {
@@ -505,6 +508,7 @@ impl App {
         if terminal {
             return;
         }
+        self.find_keys(ctx);
         // Library, Settings and interface scale. The board never uses these chords; the
         // wheel keeps zooming the board.
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {

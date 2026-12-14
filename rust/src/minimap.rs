@@ -88,13 +88,16 @@ impl App {
         let hover = motion::fade(ctx, Id::new("minimap-h"), res.hovered() || dragging, 0.12);
         elevated(&p, frame, 14, mix(th.surface, th.raised, hover), th.line_soft, 1);
         let clip = p.with_clip_rect(map.inner.expand(1.));
-        for o in &self.data.items {
+        // Frames first, as faint regions under the rest.
+        let frames = self.data.items.iter().filter(|o| o.kind == FRAME);
+        for o in frames.chain(self.data.items.iter().filter(|o| o.kind != FRAME)) {
             let b = map.rect(rr(o.x, o.y, o.w, o.h));
             let b = Rect::from_center_size(b.center(), b.size().max(vec2(3., 3.)));
             let (fill, edge) = match o.kind {
                 k if k < SKETCH => (th.terminal, workspace::TINT[o.tint.min(4)]),
                 NOTE => (th.note, mix(th.note, Color32::BLACK, 0.15)),
                 IMAGE => (th.info_soft, th.line),
+                FRAME => (fade(th.surface, 0.5), th.line),
                 _ => (th.sheet, th.line),
             };
             clip.rect(b, 2, fill, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
