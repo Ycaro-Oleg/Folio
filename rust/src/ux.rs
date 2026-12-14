@@ -433,6 +433,56 @@ mod tests {
         set_theme(LIGHT);
     }
     #[test]
+    fn reveal_fades_in_then_replays_a_fading_ghost() {
+        let ctx = Context::default();
+        let layer = LayerId::new(Order::Foreground, Id::new("probe"));
+        let ghost = LayerId::new(Order::Foreground, Id::new(("probe-fx", "ghost")));
+        let mut fx = Reveal::default();
+        let mut alpha = vec![];
+        // 5 frames closed, 15 open, 15 closed; test frames advance 1/60 s.
+        for f in 0..35 {
+            let open = (5..20).contains(&f);
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                if open {
+                    ctx.layer_painter(layer).rect_filled(rr(0., 0., 10., 10.), 0, Color32::RED);
+                }
+                fx.run(ctx, "probe-fx", open, pos2(5., 5.), &[layer], 0.96, 0.16, 0.12);
+                let a = ctx.graphics(|g| {
+                    [layer, ghost]
+                        .iter()
+                        .filter_map(|l| g.get(*l))
+                        .flat_map(|l| l.all_entries())
+                        .filter_map(|cs| match &cs.shape {
+                            Shape::Rect(r) => Some(r.fill.a()),
+                            _ => None,
+                        })
+                        .max()
+                        .unwrap_or(0)
+                });
+                alpha.push(a);
+            });
+        }
+        assert_eq!(alpha[4], 0);
+        assert!(alpha[5] < 128, "opening starts transparent: {alpha:?}");
+        assert!(alpha[6] > alpha[5]);
+        assert_eq!(alpha[19], 255, "fully shown while open");
+        assert!(alpha[20] > 0 && alpha[20] < 255, "closing replays a fading ghost: {alpha:?}");
+        assert_eq!(alpha[34], 0, "ghost is gone after the exit motion");
+        // Reduced motion: open and close are instant.
+        motion::set_reduced_motion(&ctx, true);
+        let mut seen = vec![];
+        for open in [true, false] {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                motion::set_reduced_motion(ctx, true);
+                if open {
+                    ctx.layer_painter(layer).rect_filled(rr(0., 0., 10., 10.), 0, Color32::RED);
+                }
+                seen.push(fx.run(ctx, "probe-fx", open, pos2(5., 5.), &[layer], 0.96, 0.16, 0.12));
+            });
+        }
+        assert_eq!(seen, vec![1., 0.]);
+    }
+    #[test]
     fn prefs_roundtrip_with_defaults() {
         let old: Prefs = serde_json::from_str("{}").unwrap();
         assert_eq!(old, Prefs::default());
