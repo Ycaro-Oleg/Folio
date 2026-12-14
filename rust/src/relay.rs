@@ -37,6 +37,11 @@ const READ_COALESCE: f64 = 60.;
 pub fn edit_id() -> Id {
     Id::new("relay-edit")
 }
+/// Whether the approval editor had keyboard focus at the end of the last frame. egui drops
+/// focus as soon as Escape is pressed, so the Escape layer asks this instead.
+pub fn editing_focused(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(edit_id().with("focused"))).unwrap_or(false)
+}
 
 /// One side of a message as the card shows it, captured when the message is queued.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -608,6 +613,8 @@ pub fn card(ui: &mut Ui, p: &Painter, body: Rect, z: f32, crew: &mut Crew, to: u
                     .font(font(13. * s, false))
                     .text_color(th.ink),
             );
+            let focused = res.has_focus();
+            ctx.data_mut(|d| d.insert_temp(edit_id().with("focused"), focused));
             if !res.has_focus() && ctx.data(|d| d.get_temp::<u64>(edit_id())) != Some(m.id) {
                 // Focus the draft once when editing starts.
                 res.request_focus();
@@ -1444,5 +1451,34 @@ mod tests {
         for t in app.terms.values_mut() {
             t.kill();
         }
+    }
+    #[test]
+    fn escape_in_the_approval_editor_cancels_the_edit_only() {
+        let ctx = Context::default();
+        let mut app = crate::test_app(&ctx);
+        app.data.items.clear();
+        app.data.links.clear();
+        app.data.library.hidden = true;
+        let folder = app.data.folder.clone();
+        app.data.items.push(Item::new(40, 0, -900., 0., folder.clone()));
+        app.data.items.push(Item::new(41, 1, 300., 160., folder.clone()));
+        app.data.links.push((40, 41));
+        app.ed.selected = vec![41];
+        let r = rr(0., 0., 1220., 770.);
+        let id = app.crew.relay.submit(app.peer(40), app.peer(41), (40, 41), "Ship the login form", 1.).unwrap();
+        app.crew.relay.draft = Some((id, "Ship the login form today".into()));
+        for _ in 0..4 {
+            crate::test_frame(&ctx, &mut app, r, vec![]);
+            (app.pan, app.z) = (Vec2::ZERO, 1.);
+        }
+        assert!(ctx.memory(|m| m.has_focus(edit_id())), "the editor takes focus when editing starts");
+        let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        crate::test_frame(&ctx, &mut app, r, vec![esc]);
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        assert!(app.crew.relay.draft.is_none(), "Escape cancels the edit");
+        let m = app.crew.relay.find(id).unwrap();
+        assert_eq!((m.state.clone(), m.text.as_str()), (State::Pending, "Ship the login form"), "the card stays, unedited");
+        assert_eq!(app.ed.selected, vec![41], "the board keeps its selection");
+        assert!(app.dialog.is_none());
     }
 }

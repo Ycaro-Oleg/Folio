@@ -222,6 +222,7 @@ fn action(ui: &mut Ui, r: Rect, s: &str, ic: &str, on: bool) -> bool {
     let h = ui
         .interact(r, ui.id().with((s, r.left() as i32, r.top() as i32)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    ux::stop(ui, &h);
     let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
     let down = motion::fade(ui.ctx(), h.id.with("down"), h.is_pointer_button_down_on(), 0.07);
     let p = ui.painter();
@@ -266,6 +267,7 @@ fn tile(ui: &mut Ui, r: Rect, salt: usize, glyph: &str, name: &str, on: bool, di
     let h = ui
         .interact(r, ui.id().with(("provider", salt)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    ux::stop(ui, &h);
     let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
     let sel = motion::fade(ui.ctx(), h.id.with("sel"), on, 0.14);
     let down = motion::fade(ui.ctx(), h.id.with("down"), h.is_pointer_button_down_on(), 0.07);
@@ -341,6 +343,7 @@ fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
         let h = ui
             .interact(cell, Id::new(("role-chip", role.name())), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        ux::stop(ui, &h);
         let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
         let p = ui.painter();
         let b = cell.shrink(if h.is_pointer_button_down_on() { 1.5 } else { 0. });
@@ -383,8 +386,9 @@ fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
                 .text_color(th.ink)
                 .font(FontId::proportional(14.)),
         );
+        ux::text_stop(ui, &field);
         if field.has_focus() {
-            p.rect_stroke(cell, 8, (1.5, th.accent), StrokeKind::Inside);
+            focus_ring(&p, cell, 8, th.accent);
         }
         let clear = Rect::from_center_size(cell.right_center() - vec2(16., 0.), vec2(24., 24.));
         if Btn::icon("x").sizes(13., 13.).radius(6).tip("No role").id("role-custom-clear").show(ui, clear).clicked() {
@@ -395,6 +399,7 @@ fn role_row(ui: &mut Ui, r: Rect, m: &mut Setup) {
         let h = ui
             .interact(cell, Id::new("role-chip-custom"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        ux::stop(ui, &h);
         let hover = motion::fade(ui.ctx(), h.id.with("over"), h.hovered(), 0.1);
         p.rect(cell, 8, mix(th.sunken, th.hover, hover), (1., th.line_soft), StrokeKind::Inside);
         if h.has_focus() {
@@ -701,7 +706,7 @@ impl App {
                         let loading = providers::distros().is_none();
                         ui.scope_builder(UiBuilder::new().max_rect(f(221., y + 46., 260., 32.)), |ui| {
                             ui.spacing_mut().interact_size.y = 29.;
-                            ComboBox::from_id_salt("distro")
+                            let combo = ComboBox::from_id_salt("distro")
                                 .width(260.)
                                 .selected_text(if !m.distro.is_empty() {
                                     m.distro.as_str()
@@ -717,6 +722,10 @@ impl App {
                                         }
                                     }
                                 });
+                            ux::stop(ui, &combo.response);
+                            if combo.response.has_focus() {
+                                focus_ring(ui.painter(), combo.response.rect, 8, th.accent);
+                            }
                         });
                     } else {
                         text(&p, at(20., y + 61.), "Local Windows process", 13., th.muted, false);
@@ -758,9 +767,12 @@ impl App {
                             p.circle_filled(q.center(), 17., tint(i));
                             let h = ui
                                 .interact(q, Id::new(("tint", i)), Sense::click())
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if h.hovered() || h.has_focus() {
-                                p.circle_stroke(q.center(), 20., (1.5, if h.has_focus() { th.accent } else { th.muted }));
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(["Theme accent", "Blue", "Purple", "Clay", "Graphite"][i]);
+                            ux::stop(ui, &h);
+                            let ring = motion::fade(ui.ctx(), h.id.with("over"), h.hovered() || h.has_focus(), 0.1);
+                            if ring > 0. {
+                                p.circle_stroke(q.center(), 20., (1.5, fade(if h.has_focus() { th.accent } else { th.muted }, ring)));
                             }
                             if h.clicked() {
                                 m.tint = i;
@@ -850,6 +862,30 @@ mod tests {
         // The template follows readiness: with no CLI installed every role is skipped.
         let missing = [Found::Missing, Found::Missing, Found::Missing, Found::Missing];
         assert!(crew::plan(&missing).iter().all(|m| m.skip.is_some()));
+        // The keyboard walks the picker with Folio's focus ring: Tab stays inside the dialog
+        // and reaches the buttons, the quick-start tiles, the tabs and the fields; Enter on
+        // the Crew tile picks it.
+        let key = |k: Key, m: Modifiers| Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
+        let mut seen = vec![];
+        let mut crew_tile = None;
+        for _ in 0..40 {
+            crate::test_frame(&ctx, &mut app, r, vec![key(Key::Tab, Modifiers::NONE)]);
+            let s = app.ux.focus_stop.expect("Tab lands on a picker control");
+            assert_eq!(s.zone, crate::ux::Zone::Dialog);
+            if s.rect.center().distance(pos2(797., 224.)) < 20. {
+                crew_tile = Some(s.id);
+            }
+            if !seen.contains(&s.id) {
+                seen.push(s.id);
+            }
+        }
+        assert!(seen.len() >= 12, "only {} stops", seen.len());
+        let tile = crew_tile.expect("Tab reaches the Crew tile");
+        ctx.memory_mut(|m| m.request_focus(tile));
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        crate::test_frame(&ctx, &mut app, r, vec![key(Key::Enter, Modifiers::NONE)]);
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        assert_eq!(app.chosen, CREW);
     }
     #[test]
     fn targets_roundtrip() {

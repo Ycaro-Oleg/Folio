@@ -331,8 +331,7 @@ impl App {
             && self.focus.is_some_and(|id| self.terms.get(&id).is_some_and(|t| !t.ended))
     }
     /// Raw input before egui sees it: scripted capture pointers, and Folio's own Tab and arrow
-    /// focus moves (see the module docs). A focused terminal keeps Tab; so does the new
-    /// terminal dialog, which relies on egui's native order inside its modal layer.
+    /// focus moves (see the module docs). A focused terminal keeps Tab.
     pub(crate) fn input_hook(&mut self, raw: &mut RawInput) {
         self.capture_input(raw);
         if !self.shot.is_empty() {
@@ -342,7 +341,7 @@ impl App {
         let zones = self.focus_zones();
         // A layer that registers no stops of its own keeps egui's native Tab order.
         let owned = self.ux.stops.iter().any(|s| zones.contains(&s.zone));
-        if self.terminal_keys() || self.dialog == Some(Dialog::Add) || !owned {
+        if self.terminal_keys() || !owned {
             return;
         }
         let roving = self.ux.focus_stop.is_some_and(|s| !s.text);
@@ -398,10 +397,7 @@ impl App {
             ctx.memory_mut(|m| m.stop_text_input());
         }
         self.ux.had_dialog = dialog;
-        if self.dialog == Some(Dialog::Add) {
-            // Keep egui's native Tab order inside the new terminal dialog.
-            ctx.memory_mut(|m| m.set_modal_layer(LayerId::new(Order::Foreground, Id::new("new-terminal"))));
-        }
+
         let overlay = self.ux.overlay_open() && !dialog;
         let opened = overlay && !self.ux.had_overlay;
         self.ux.had_overlay = overlay;
@@ -435,11 +431,12 @@ impl App {
     /// the board (cancel the gesture, clear the selection, leave the tool). Dialogs close
     /// themselves and a focused terminal receives the key.
     pub(crate) fn escape_layer(&mut self, ctx: &Context) {
-        let editing = self.crew.relay.draft.is_some() && ctx.memory(|m| m.has_focus(crate::relay::edit_id()));
+        let editing = self.crew.relay.draft.is_some() && crate::relay::editing_focused(ctx);
         if self.dialog.is_none() && editing && !self.ux.overlay_open() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             // Editing a message on an approval card: Escape cancels the edit only. The card,
             // the terminal underneath and the board keep their state.
             self.crew.relay.draft = None;
+            ctx.data_mut(|d| d.insert_temp(crate::relay::edit_id().with("focused"), false));
             ctx.memory_mut(|m| m.surrender_focus(crate::relay::edit_id()));
             ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             self.ux.esc_taken = true;
