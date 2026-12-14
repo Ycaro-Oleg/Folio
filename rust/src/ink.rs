@@ -462,6 +462,11 @@ fn outline(s: &[(Pos2, f32)], scale: f32) -> Vec<Pos2> {
 /// Rasterize an item's strokes into a pixmap whose origin is the item's drawing area.
 /// Always in the Paper inks: linked and exported images stay on Paper.
 pub(crate) fn raster(pix: &mut tiny_skia::Pixmap, o: &Item, scale: f32) {
+    raster_at(pix, o, scale, Vec2::ZERO);
+}
+/// [`raster`] with the drawing area's origin at pixel `at` (board exports, see export.rs).
+pub(crate) fn raster_at(pix: &mut tiny_skia::Pixmap, o: &Item, scale: f32, at: Vec2) {
+    let place = tiny_skia::Transform::from_translate(at.x, at.y);
     for markers in [true, false] {
         for (i, line) in o.lines.iter().enumerate() {
             let pen = o.stroke_pen(i);
@@ -486,13 +491,7 @@ pub(crate) fn raster(pix: &mut tiny_skia::Pixmap, o: &Item, scale: f32) {
                 path.close();
             }
             if let Some(path) = path.finish() {
-                pix.fill_path(
-                    &path,
-                    &paint,
-                    tiny_skia::FillRule::Winding,
-                    tiny_skia::Transform::identity(),
-                    None,
-                );
+                pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, place, None);
             }
         }
     }

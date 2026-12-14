@@ -116,6 +116,8 @@ pub enum Cmd {
     Scale(i8),
     WhatsNew,
     Library(library::LibCmd),
+    ExportSelection,
+    CopyImage,
 }
 pub struct Entry {
     pub cmd: Cmd,
@@ -283,6 +285,11 @@ impl App {
         add(Cmd::Library(LibCmd::Find), "Find a project".into(), "Project", "search", "Ctrl+P", "search library jump");
         add(Cmd::Library(LibCmd::Rename), "Rename project".into(), "Project", "pencil", "F2", "name title");
         add(Cmd::Library(LibCmd::ExportPng), "Export PNG…".into(), "Project", "image-down", "", "image picture save share");
+        if !self.ed.selected.is_empty() {
+            add(Cmd::ExportSelection, "Export selection as PNG…".into(), "Project", "crop", "Ctrl+Shift+E", "image picture save share selected");
+        }
+        let copy = if self.ed.selected.is_empty() { "Copy board as image" } else { "Copy selection as image" };
+        add(Cmd::CopyImage, copy.into(), "Project", "clipboard-copy", "Ctrl+Shift+C", "picture png clipboard share screenshot");
         add(Cmd::Library(LibCmd::ExportBundle), "Export .folio…".into(), "Project", "package", "", "bundle file share backup");
         add(Cmd::Library(LibCmd::Import), "Import .folio…".into(), "Project", "package-open", "", "bundle file open load");
         add(Cmd::Library(LibCmd::Trash), "Move project to trash…".into(), "Project", "trash-2", "", "delete remove");
@@ -384,6 +391,8 @@ impl App {
             }
             Cmd::WhatsNew => self.ux.whats_new = true,
             Cmd::Library(c) => self.library_cmd(c, ctx, r),
+            Cmd::ExportSelection => self.export_selection(ctx),
+            Cmd::CopyImage => self.copy_image(ctx),
         }
     }
     /// Zooms around the center of the visible board.

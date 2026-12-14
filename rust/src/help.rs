@@ -58,6 +58,8 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Find a project", "Ctrl+P"),
             ("Rename project", "F2"),
             ("Library", "Ctrl+B"),
+            ("Copy as image", "Ctrl+Shift+C"),
+            ("Export selection", "Ctrl+Shift+E"),
             ("Settings", "Ctrl+,"),
             ("Shortcuts", "? / F1"),
         ],
@@ -414,6 +416,19 @@ mod tests {
                         ("Settings", k) => {
                             run(&mut a, chord(k));
                             a.ux.settings
+                        }
+                        // Tests write to a scratch clipboard and save folder (export.rs).
+                        ("Copy as image", k) => {
+                            crate::clipboard::take_test_copy();
+                            run(&mut a, chord(k));
+                            crate::clipboard::take_test_copy().is_some()
+                        }
+                        ("Export selection", k) => {
+                            a.ed.selected = vec![a.data.items.iter().find(|o| o.kind == NOTE).unwrap().id];
+                            let file = crate::export::test_saves().join(crate::export::selection_file(&a.data.library.project));
+                            let _ = fs::remove_file(&file);
+                            run(&mut a, chord(k));
+                            file.exists()
                         }
                         ("Shortcuts", k) => {
                             run(&mut a, chord(k));

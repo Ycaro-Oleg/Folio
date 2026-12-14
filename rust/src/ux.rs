@@ -505,6 +505,7 @@ impl App {
         if terminal {
             return;
         }
+        self.export_keys(ctx); // Ctrl+Shift+E, Ctrl+Shift+C (export.rs)
         // Library, Settings and interface scale. The board never uses these chords; the
         // wheel keeps zooming the board.
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {

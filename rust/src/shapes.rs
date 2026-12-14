@@ -22,7 +22,8 @@ pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
-fn fill_color(o: &Item) -> Option<Color32> {
+/// Fill of a rectangle or ellipse on the active theme, None for outlines (also used by export.rs).
+pub(crate) fn fill_color(o: &Item) -> Option<Color32> {
     let th = t();
     let c = ink::ink(o.pen);
     match o.fill {
@@ -122,7 +123,6 @@ pub(crate) fn paint(p: &Painter, o: &Item, r: Rect, z: f32, fade: bool, editing:
 /// `mode`: 0 head at the end, 1 none, 2 both ends.
 pub(crate) fn arrow(p: &Painter, pts: &[Pos2], w: f32, col: Color32, mode: u8) {
     let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { return };
-    let len: f32 = pts.windows(2).map(|s| s[0].distance(s[1])).sum();
     let stroke = Stroke::new(w, col);
     if pts.len() == 2 {
         p.line_segment([a, b], stroke);
@@ -131,21 +131,32 @@ pub(crate) fn arrow(p: &Painter, pts: &[Pos2], w: f32, col: Color32, mode: u8) {
     }
     p.circle_filled(a, w * 0.5, col);
     p.circle_filled(b, w * 0.5, col);
+    for [left, tip, right] in heads(pts, w, mode) {
+        for wing in [left, right] {
+            p.line_segment([tip, wing], stroke);
+            p.circle_filled(wing, w * 0.5, col);
+        }
+    }
+}
+/// Chevron heads of an arrow path drawn `w` wide, as (wing, tip, wing). `mode` as in [`arrow`].
+/// Shared with export.rs, which calls it in board units so exports match the board at 100%.
+pub(crate) fn heads(pts: &[Pos2], w: f32, mode: u8) -> Vec<[Pos2; 3]> {
+    let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { return vec![] };
+    let len: f32 = pts.windows(2).map(|s| s[0].distance(s[1])).sum();
     if mode == 1 || len < 1. {
-        return;
+        return vec![];
     }
     let head = (9. + w * 2.6).min(len * 0.45);
     let mut tips = vec![(b, links::arrival(pts, true, head))];
     if mode == 2 {
         tips.push((a, links::arrival(pts, false, head)));
     }
-    for (tip, d) in tips {
-        for side in [-1., 1.] {
-            let wing = tip - d * head + d.rot90() * side * head * 0.58;
-            p.line_segment([tip, wing], stroke);
-            p.circle_filled(wing, w * 0.5, col);
-        }
-    }
+    tips.into_iter()
+        .map(|(tip, d)| {
+            let wing = |side: f32| tip - d * head + d.rot90() * side * head * 0.58;
+            [wing(-1.), tip, wing(1.)]
+        })
+        .collect()
 }
 /// Handle centers: corners nw, ne, se, sw, then edges n, e, s, w.
 pub(crate) fn handles(r: Rect) -> [Pos2; 8] {
