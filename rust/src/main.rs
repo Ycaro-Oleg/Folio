@@ -7,7 +7,9 @@ mod theme;
 mod agent;
 mod clipboard;
 mod context;
+mod export;
 mod library;
+mod storage;
 mod terminal;
 mod workspace;
 use context::{fit_image, IMAGE};
@@ -134,9 +136,7 @@ impl eframe::App for App {
         if !image_paste {
             self.service(ctx);
         }
-        if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
-            self.save_board()
-        }
+        self.autosave(ctx);
         if !self.shot.is_empty() {
             self.frames += 1;
             ctx.request_repaint();
@@ -168,22 +168,39 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.save_board();
+        self.shutdown();
     }
 }
 fn main() -> eframe::Result {
-    let shot = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let shot = args
+        .next()
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle"
+                "paper" | "picker" | "shell" | "links" | "bundle" | "library" | "search" | "rename" | "export"
             )
         })
         .unwrap_or_default();
+    // `<mode> narrow` captures at the minimum window size into <mode>-narrow.png.
+    let narrow = !shot.is_empty() && args.next().is_some_and(|a| a == "narrow");
+    // Library loading. A real session takes the single-instance lock and loads
+    // data/library.json, migrating older formats or recovering from a backup.
+    let path = PathBuf::from(crate::terminal::root()).join("data/library.json");
+    let start = if shot.is_empty() {
+        match storage::open(&path) {
+            Ok(start) => Some(start),
+            Err(why) => {
+                storage::refuse(why);
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1220., 770.])
+            .with_inner_size(if narrow { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
@@ -226,33 +243,21 @@ fn main() -> eframe::Result {
             style.selection.bg_fill = Color32::from_rgb(178, 209, 185);
             style.override_text_color = Some(INK);
             ctx.set_visuals(style);
-            let path = PathBuf::from(crate::terminal::root()).join("data/library.json");
-            let mut data = Book::default();
-            fs::create_dir_all(&data.folder)?;
-            let lock = if shot.is_empty() {
-                use std::os::windows::fs::OpenOptionsExt;
-                let lock = fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(false)
-                    .share_mode(0)
-                    .open(path.with_extension("lock")).map_err(|e|{rfd::MessageDialog::new().set_title("Folio is already open").set_description("Close the previous Folio window first. Your saved projects will be available here.").show();e})?;
-                let source = if path.exists() {
-                    path.clone()
-                } else {
-                    path.with_file_name("paper.json")
-                };
-                if source.exists() {
-                    data = serde_json::from_slice(&fs::read(source)?)?;
+            fs::create_dir_all(&Book::default().folder)?;
+            let (mut data, lock, mut notice, save) = match start {
+                Some(s) => (s.book, Some(s.lock), s.notice, s.save),
+                None => {
+                    let mut b = Book::default();
+                    b.init();
+                    (b, None, String::new(), false)
                 }
-                Some(lock)
-            } else {
-                None
             };
-            data.init();
             let bind = path.with_file_name("bind-project.json");
-            let changed = shot.is_empty() && workspace::apply_binding(&mut data, &bind)?;
-            let migrate = shot.is_empty() && (!path.exists() || changed);
+            let changed = lock.is_some()
+                && workspace::apply_binding(&mut data, &bind).unwrap_or_else(|e| {
+                    notice = format!("Project folder binding not applied: {e}");
+                    false
+                });
             let mut app = App {
                 lib: Browser::default(),
                 setup: workspace::Setup::default(),
@@ -268,8 +273,8 @@ fn main() -> eframe::Result {
                 dialog: None,
                 pan: Vec2::ZERO,
                 z: 1.,
-                dirty: migrate,
-                notice: String::new(),
+                dirty: false,
+                notice,
                 task: "Use all linked references and notes for the current task.".into(),
                 allow_exit: false,
                 shot,
@@ -277,13 +282,19 @@ fn main() -> eframe::Result {
                 pending: None,
                 _lock: lock,
             };
+            // New, migrated or recovered libraries are written on the first autosave.
+            app.lib.touched = save;
             if changed {
+                app.lib.touched = true;
                 app.save_board();
-                if !app.dirty {
+                if !app.lib.store.pending {
                     let _ = fs::rename(&bind, bind.with_extension("applied"));
                 }
             }
             app.load_images(ctx);
+            if matches!(app.shot.as_str(), "library" | "search" | "rename" | "export") {
+                app.sample_library(ctx);
+            }
             if matches!(app.shot.as_str(), "links" | "bundle") {
                 app.data.library.right = app.shot == "bundle";
                 app.data.library.project = "Navigation study".into();
@@ -328,9 +339,44 @@ fn main() -> eframe::Result {
                 app.add(3, ctx).unwrap();
                 app.terms[&3].send(b"Write-Output (41+1)\r").unwrap();
             }
+            if narrow {
+                app.shot.push_str("-narrow");
+            }
             Ok(Box::new(app))
         }),
     )
+}
+#[cfg(test)]
+impl App {
+    /// An app with a default book and no window, for egui-driven tests.
+    pub(crate) fn headless(ctx: &Context, path: PathBuf) -> Self {
+        let mut data = Book::default();
+        data.init();
+        App {
+            lib: Browser::default(),
+            setup: workspace::Setup::default(),
+            data,
+            path,
+            texture: grain(ctx),
+            terms: HashMap::new(),
+            history: None,
+            focus: None,
+            chosen: 0,
+            tool: 0,
+            source: None,
+            dialog: None,
+            pan: Vec2::ZERO,
+            z: 1.,
+            dirty: false,
+            notice: String::new(),
+            task: "Only read this file".into(),
+            allow_exit: false,
+            shot: String::new(),
+            frames: 0,
+            pending: None,
+            _lock: None,
+        }
+    }
 }
 #[cfg(test)]
 mod test {
@@ -360,31 +406,7 @@ fn canvas_workflow() {
     ctx.set_fonts(f);
     let path = Path::new(crate::terminal::root()).join("build/qa-local");
     fs::create_dir_all(&path).unwrap();
-    let mut app = App {
-        lib: Browser::default(),
-        setup: workspace::Setup::default(),
-        data: Book::default(),
-        path: path.join("test.json"),
-        texture: grain(&ctx),
-        terms: HashMap::new(),
-        history: None,
-        focus: None,
-        chosen: 0,
-        tool: 0,
-        source: None,
-        dialog: None,
-        pan: Vec2::ZERO,
-        z: 1.,
-        dirty: false,
-        notice: String::new(),
-        task: "Only read this file".into(),
-        allow_exit: false,
-        shot: String::new(),
-        frames: 0,
-        pending: None,
-        _lock: None,
-    };
-    app.data.init();
+    let mut app = App::headless(&ctx, path.join("test.json"));
     app.data.library.hidden = true;
     app.data.items.truncate(1);
     app.data.folder = path.display().to_string();
@@ -435,7 +457,14 @@ fn canvas_workflow() {
     click(&mut app, pos2(294., 28.), pos2(294., 28.));
     assert!(!app.data.library.hidden);
     click(&mut app, pos2(124., 191.), pos2(124., 191.));
-    click(&mut app, pos2(240., 84.), pos2(240., 84.));
+    // Library options menu → move the library to the right.
+    let more = app.lib.rects[&library::Target::Ui("more")].center();
+    click(&mut app, more, more);
+    for _ in 0..12 {
+        frame(&mut app, vec![]);
+    }
+    let side = app.lib.rects[&library::Target::Ui("menu:side")].center();
+    click(&mut app, side, side);
     assert!(app.data.library.right);
     click(&mut app, pos2(294., 28.), pos2(294., 28.));
     assert!(app.data.library.hidden);

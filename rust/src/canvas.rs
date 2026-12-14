@@ -37,18 +37,6 @@ pub(crate) fn connect(p: &Painter, a: Rect, b: Rect) {
     }
 }
 impl App {
-    pub(crate) fn save_board(&mut self) {
-        if !self.dirty || !self.shot.is_empty() {
-            return;
-        }
-        let tmp = self.path.with_extension("tmp");
-        match fs::write(&tmp, serde_json::to_vec(&self.data).unwrap())
-            .and_then(|_| fs::rename(tmp, &self.path))
-        {
-            Ok(()) => self.dirty = false,
-            Err(e) => self.notice = format!("Save failed: {e}"),
-        }
-    }
     pub(crate) fn find(&self, id: u64) -> &Item {
         self.data.items.iter().find(|v| v.id == id).unwrap()
     }
