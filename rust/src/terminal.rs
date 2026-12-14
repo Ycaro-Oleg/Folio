@@ -39,6 +39,10 @@ pub fn root() -> &'static str {
         if let Some(h) = std::env::var_os("FOLIO_HOME").filter(|h| !h.is_empty()) {
             return norm(Path::new(&h));
         }
+        // Release zips (rust/release.ps1 sets FOLIO_RELEASE, see build.rs) compile in no local path.
+        #[cfg(folio_release)]
+        let source = PathBuf::new();
+        #[cfg(not(folio_release))]
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
         if cfg!(test) {
             return norm(&source);

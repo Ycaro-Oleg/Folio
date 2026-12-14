@@ -3,6 +3,9 @@
 //! in sync. MSVC links the compiled resource (.res) directly; MinGW needs `windres` to turn
 //! it into an object file. Without windres the exe has no file icon, and the window icon
 //! (set at runtime from the same drawing) still works.
+//!
+//! It also turns `FOLIO_RELEASE` (set by rust/release.ps1) into `cfg(folio_release)`, which
+//! leaves the source checkout path out of the shipped exe (see `terminal::root`).
 #[path = "src/icon.rs"]
 mod icon;
 use std::{env, fs, path::PathBuf, process::Command};
@@ -12,6 +15,11 @@ const SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon.rs");
+    println!("cargo:rerun-if-env-changed=FOLIO_RELEASE");
+    println!("cargo::rustc-check-cfg=cfg(folio_release)");
+    if env::var_os("FOLIO_RELEASE").is_some_and(|v| !v.is_empty()) {
+        println!("cargo:rustc-cfg=folio_release");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
