@@ -180,6 +180,7 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
             self.capture_tick(ctx);
+            self.export_capture(ctx);
             if self.capture_due(time) {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
             }
@@ -259,6 +260,9 @@ fn main() -> eframe::Result {
                     | "connect"
                     | "connect-link"
                     | "connect-edit"
+                    | "export-ink"
+                    | "export-connect"
+                    | "export-selection"
                     | "focus"
                     | "scale"
                     | "whatsnew"
@@ -458,6 +462,9 @@ fn main() -> eframe::Result {
             }
             if app.shot.starts_with("connect") {
                 app.connect_scene(ctx);
+            }
+            if app.shot.starts_with("export-") {
+                app.export_scene(ctx);
             }
             if matches!(app.shot.as_str(), "picker" | "picker-narrow" | "install") {
                 if let Ok(raw) = fs::read(&app.path) {

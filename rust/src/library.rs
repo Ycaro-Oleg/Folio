@@ -808,6 +808,7 @@ enum Action {
     MoveFolder(String, String),
     Duplicate(u64),
     ExportPng(u64),
+    ExportSelection,
     ExportBundle(u64),
     Import(String),
     Trash(Target),
@@ -1340,6 +1341,7 @@ impl App {
                 Err(e) => self.notice = e,
             },
             Action::ExportPng(id) => self.export_png(id, ctx),
+            Action::ExportSelection => self.export_selection(ctx),
             Action::ExportBundle(id) => self.export_bundle(id),
             Action::Import(group) => self.import_bundle(group, ctx),
             Action::Trash(t) => self.trash(t, ctx),
@@ -2278,6 +2280,9 @@ impl App {
                 rows.push(Some(row("copy", "Duplicate", "", Some(Action::Duplicate(*id)), false)));
                 rows.push(None);
                 rows.push(Some(row("image-down", "Export PNG…", "", Some(Action::ExportPng(*id)), false)));
+                if e.index.is_none() && !self.ed.selected.is_empty() {
+                    rows.push(Some(row("crop", "Export selection as PNG…", "Ctrl+Shift+E", Some(Action::ExportSelection), false)));
+                }
                 rows.push(Some(row("package", "Export .folio…", "", Some(Action::ExportBundle(*id)), false)));
                 rows.push(None);
                 rows.push(Some(row("trash-2", "Move to trash", "", None, true)));

@@ -94,30 +94,36 @@ pub(crate) fn paint_link(p: &Painter, c: &[Pos2; 4], hot: f32, selected: bool) {
     let w = 2. + 0.6 * lift;
     p.add(Shape::line(pts, Stroke::new(w, th.accent)));
     p.circle_filled(c[0], 4. + 0.6 * lift, th.accent);
-    let back = if c[3].distance(c[2]) > 0.5 { c[2] } else { c[0] };
-    let u = (c[3] - back).normalized();
-    if u.is_finite() {
-        for n in [-1., 1.] {
-            let wing = c[3] - u * 10. + u.rot90() * n * 6.;
-            p.line_segment([c[3], wing], Stroke::new(w, th.accent));
-            p.circle_filled(wing, w * 0.5, th.accent);
-        }
+    for wing in wings(c, 10., 6.).into_iter().flatten() {
+        p.line_segment([c[3], wing], Stroke::new(w, th.accent));
+        p.circle_filled(wing, w * 0.5, th.accent);
     }
     if selected {
         // The source end opens into a ring; the arrowhead marks the other end.
         p.circle(c[0], 5., th.surface, Stroke::new(1.6_f32, th.accent));
     }
 }
+/// The two wings of a link's arrowhead at `c[3]`: `back` along the arrival direction and
+/// `side` across it. None for a degenerate curve. Shared with export.rs.
+pub(crate) fn wings(c: &[Pos2; 4], back: f32, side: f32) -> Option<[Pos2; 2]> {
+    let from = if c[3].distance(c[2]) > 0.5 { c[2] } else { c[0] };
+    let u = (c[3] - from).normalized();
+    u.is_finite().then(|| [-1., 1.].map(|n| c[3] - u * back + u.rot90() * n * side))
+}
 /// Font size of link labels at zoom `z`.
 pub(crate) fn label_size(z: f32) -> f32 {
     (13. * z).clamp(9., 22.)
+}
+/// The pill around a label whose text measures `text` at font `size`, centered on `at`.
+pub(crate) fn pill(at: Pos2, text: Vec2, size: f32) -> Rect {
+    Rect::from_center_size(at, text + vec2(size * 1.3, size * 0.55))
 }
 /// Paint a link label as a small pill centered on `at`. Returns the pill.
 pub(crate) fn paint_label(p: &Painter, at: Pos2, s: &str, z: f32, selected: bool) -> Rect {
     let th = t();
     let size = label_size(z);
     let g = p.layout_no_wrap(s.to_string(), FontId::proportional(size), th.ink);
-    let pill = Rect::from_center_size(at, g.size() + vec2(size * 1.3, size * 0.55));
+    let pill = pill(at, g.size(), size);
     p.rect(
         pill,
         255,
