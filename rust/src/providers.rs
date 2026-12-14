@@ -29,7 +29,7 @@ pub const LABELS: [&str; 4] = ["Claude Code", "Codex", "Gemini CLI", "Shell"];
 const NO_WINDOW: u32 = 0x0800_0000;
 
 /// How to start a provider: a program plus leading arguments.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Launch {
     pub exe: PathBuf,
     pub args: Vec<PathBuf>,

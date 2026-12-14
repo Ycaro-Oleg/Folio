@@ -147,12 +147,11 @@ pub const NIGHT: Theme = Theme {
 // Legacy aliases of the Paper palette. New code should read `t()` instead.
 #[allow(dead_code)]
 pub(crate) const PAPER: Color32 = LIGHT.paper;
+#[cfg(test)]
 pub(crate) const CARD: Color32 = LIGHT.surface;
 pub(crate) const INK: Color32 = LIGHT.ink;
 pub(crate) const SOFT: Color32 = LIGHT.muted;
-pub(crate) const LINE: Color32 = LIGHT.line;
 pub(crate) const GREEN: Color32 = LIGHT.accent;
-pub(crate) const HOVER: Color32 = LIGHT.hover;
 
 /// Spacing scale.
 #[allow(dead_code)]

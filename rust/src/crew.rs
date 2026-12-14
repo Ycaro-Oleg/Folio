@@ -1,12 +1,18 @@
 //! Agents as teammates on the board: roles, provider identity, status chips, the terminal
-//! pane header, session lifecycle (restart and graceful quit) and the `agents` capture.
+//! pane header, session lifecycle (restart, continue the last conversation, graceful quit),
+//! crew templates and the `agents` and `crew` captures.
 //!
-//! Roles and the handoff history persist in `data/crew.json`, keyed by the globally unique
-//! item id, so `library.json` and the shared `Item` schema stay untouched.
+//! Roles, the handoff history and each pane's resumable conversation persist in
+//! `data/crew.json`, keyed by the globally unique item id, so `library.json` and the shared
+//! `Item` schema stay untouched. Records of items that no longer exist on any board or in the
+//! trash are left out when the file is written.
 use super::*;
 use crate::flow::{self, Handoff};
-use crate::terminal::Status;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::providers::Found;
+use crate::relay::Relay;
+use crate::terminal::{PaneEvents, Status};
+use std::collections::HashSet;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What an agent is for. Chosen in the picker and editable from the pane header.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -38,14 +44,18 @@ impl Role {
             Role::Custom(_) => "user-cog",
         }
     }
+    /// Role accent for the active theme: deep on Paper, lifted on Night paper.
     pub fn color(&self) -> Color32 {
-        match self {
-            Role::Planner => Color32::from_rgb(64, 92, 170),
-            Role::Builder => Color32::from_rgb(29, 104, 74),
-            Role::Reviewer => Color32::from_rgb(132, 66, 140),
-            Role::Researcher => Color32::from_rgb(150, 98, 18),
-            Role::Custom(_) => Color32::from_rgb(82, 90, 96),
-        }
+        let dark = t().dark;
+        let (paper, night) = match self {
+            Role::Planner => ((64, 92, 170), (140, 172, 238)),
+            Role::Builder => ((29, 104, 74), (118, 200, 150)),
+            Role::Reviewer => ((132, 66, 140), (206, 150, 216)),
+            Role::Researcher => ((150, 98, 18), (232, 182, 96)),
+            Role::Custom(_) => ((82, 90, 96), (172, 178, 184)),
+        };
+        let (r, g, b) = if dark { night } else { paper };
+        Color32::from_rgb(r, g, b)
     }
     /// The starting role the picker suggests for a provider.
     pub fn suggested(kind: usize) -> Option<Role> {
@@ -57,19 +67,54 @@ impl Role {
         }
     }
 }
-/// Brand-neutral provider accents tuned for the Paper surface.
-pub const PROVIDER_COLOR: [Color32; 4] = [
-    Color32::from_rgb(190, 94, 58),
-    Color32::from_rgb(46, 50, 56),
-    Color32::from_rgb(54, 104, 206),
-    Color32::from_rgb(108, 102, 81),
-];
 pub const PROVIDER_ICON: [&str; 4] = ["asterisk", "brain", "sparkle", "square-terminal"];
+/// Brand-neutral provider accents: Claude clay, Codex graphite, Gemini blue, shell olive.
+pub fn provider_color(kind: usize) -> Color32 {
+    const PAPER: [Color32; 4] = [
+        Color32::from_rgb(190, 94, 58),
+        Color32::from_rgb(46, 50, 56),
+        Color32::from_rgb(54, 104, 206),
+        Color32::from_rgb(108, 102, 81),
+    ];
+    const NIGHT: [Color32; 4] = [
+        Color32::from_rgb(226, 138, 102),
+        Color32::from_rgb(206, 210, 216),
+        Color32::from_rgb(128, 166, 240),
+        Color32::from_rgb(171, 163, 143),
+    ];
+    if t().dark {
+        NIGHT[kind.min(3)]
+    } else {
+        PAPER[kind.min(3)]
+    }
+}
+/// The rounded provider mark: a filled tile with the provider glyph.
+pub fn provider_tile(p: &Painter, center: Pos2, size: f32, kind: usize) {
+    let r = Rect::from_center_size(center, vec2(size, size));
+    p.rect_filled(r, size * 0.29, provider_color(kind));
+    let ink = if t().dark { Color32::from_rgb(28, 27, 24) } else { t().surface };
+    icon(p, center, PROVIDER_ICON[kind.min(3)], size * 0.58, ink);
+}
 /// Which header popover is open.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pop {
     Handoffs,
     Roles,
+}
+/// The conversation a pane can go back to with Continue last conversation.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    /// Provider the conversation belongs to.
+    pub kind: usize,
+    /// Claude's conversation id, chosen by Folio. Empty for CLIs that pick their own.
+    #[serde(default)]
+    pub id: String,
+    /// Unix seconds when the session started.
+    #[serde(default)]
+    pub started: u64,
+    /// The last restart choice: continue the conversation (true) or start fresh.
+    #[serde(default)]
+    pub resume: bool,
 }
 #[derive(Serialize, Deserialize, Default)]
 struct Saved {
@@ -77,12 +122,19 @@ struct Saved {
     roles: HashMap<u64, Role>,
     #[serde(default)]
     handoffs: Vec<Handoff>,
+    #[serde(default)]
+    sessions: HashMap<u64, Session>,
 }
+/// Handoffs kept per agent and overall.
+const PER_AGENT: usize = 12;
+const OVERALL: usize = 240;
 /// Agent identity and communication state owned by the agents feature.
 #[derive(Default)]
 pub struct Crew {
     pub roles: HashMap<u64, Role>,
     pub handoffs: Vec<Handoff>,
+    /// Conversations each agent pane can continue.
+    pub sessions: HashMap<u64, Session>,
     path: Option<PathBuf>,
     /// Particle animations along links, newest last.
     pub flows: Vec<flow::Flow>,
@@ -97,33 +149,76 @@ pub struct Crew {
     pub freeze: Option<f64>,
     /// Display names of sessions seen on any board, for the quit list.
     pub names: HashMap<u64, String>,
+    /// Agent-to-agent messages waiting for approval or delivery.
+    pub relay: Relay,
+    /// A message for the toast line, moved to the app notice each frame.
+    pub notice: String,
     custom: String,
+    /// Item ids on any board or in the trash. Records of other ids are not written.
+    keep: Option<HashSet<u64>>,
+    /// Cheap fingerprint of the boards, to notice closed items.
+    sig: (usize, u64, usize, usize),
     /// Capture mode progress: 1 waiting for the setup step, 2 waiting to shoot, 3 done.
     capture: u8,
 }
+/// Keeps the newest handoffs: `PER_AGENT` per agent and `OVERALL` in total.
+fn cap(list: &mut Vec<Handoff>) {
+    let mut seen: HashMap<u64, usize> = HashMap::new();
+    let mut keep = vec![false; list.len()];
+    for (i, h) in list.iter().enumerate().rev() {
+        let n = seen.entry(h.agent).or_default();
+        *n += 1;
+        keep[i] = *n <= PER_AGENT;
+    }
+    let mut i = 0;
+    list.retain(|_| {
+        i += 1;
+        keep[i - 1]
+    });
+    let over = list.len().saturating_sub(OVERALL);
+    list.drain(..over);
+}
 impl Crew {
-    /// Loads roles and handoffs saved next to the library. A missing file starts empty.
+    /// Loads roles, handoffs and sessions saved next to the library. A missing file starts empty.
     pub fn load(path: PathBuf) -> Self {
         let saved: Saved = fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let mut handoffs = saved.handoffs;
+        cap(&mut handoffs);
         Self {
             roles: saved.roles,
-            handoffs: saved.handoffs,
+            handoffs,
+            sessions: saved.sessions,
             path: Some(path),
             ..Default::default()
         }
     }
+    fn live(&self, id: u64) -> bool {
+        self.keep.as_ref().is_none_or(|k| k.contains(&id))
+    }
     pub fn save(&self) {
         let Some(path) = &self.path else { return };
         let saved = Saved {
-            roles: self.roles.clone(),
-            handoffs: self.handoffs.clone(),
+            roles: self.roles.iter().filter(|(id, _)| self.live(**id)).map(|(k, v)| (*k, v.clone())).collect(),
+            handoffs: self.handoffs.iter().filter(|h| self.live(h.agent)).cloned().collect(),
+            sessions: self.sessions.iter().filter(|(id, _)| self.live(**id)).map(|(k, v)| (*k, v.clone())).collect(),
         };
         let tmp = path.with_extension("tmp");
         if fs::write(&tmp, serde_json::to_vec_pretty(&saved).unwrap_or_default()).is_ok() {
             let _ = fs::rename(tmp, path);
+        }
+    }
+    /// Updates the set of item ids that exist. Writes the file again when a record's item
+    /// went away (closed pane, emptied trash) or came back (undo).
+    pub fn prune(&mut self, keep: HashSet<u64>) {
+        let ids = self.roles.keys().chain(self.sessions.keys()).chain(self.handoffs.iter().map(|h| &h.agent));
+        let changed = ids.into_iter().any(|id| keep.contains(id) != self.live(*id));
+        self.names.retain(|id, _| keep.contains(id));
+        self.keep = Some(keep);
+        if changed {
+            self.save();
         }
     }
     pub fn set_role(&mut self, id: u64, role: Option<Role>) {
@@ -135,21 +230,28 @@ impl Crew {
     }
     /// Adds a handoff record, keeping the last 12 per agent and 240 overall.
     pub fn record(&mut self, h: Handoff) {
-        let agent = h.agent;
         self.handoffs.push(h);
-        let mine: Vec<usize> = self
-            .handoffs
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| x.agent == agent)
-            .map(|(i, _)| i)
-            .collect();
-        if mine.len() > 12 {
-            self.handoffs.remove(mine[0]);
+        cap(&mut self.handoffs);
+        self.save();
+    }
+    /// Notes the live session of an agent pane, so it can be continued later.
+    pub fn remember(&mut self, id: u64, t: &Terminal) {
+        let rec = self.sessions.get(&id);
+        let same = rec.is_some_and(|r| r.kind == t.kind && (t.session.is_empty() || r.id == t.session));
+        if same {
+            return;
         }
-        if self.handoffs.len() > 240 {
-            self.handoffs.remove(0);
-        }
+        let old = self.sessions.remove(&id).filter(|r| r.kind == t.kind);
+        let keep_id = old.map(|o| o.id).unwrap_or_default();
+        self.sessions.insert(
+            id,
+            Session {
+                kind: t.kind,
+                id: if t.session.is_empty() { keep_id } else { t.session.clone() },
+                started: unix_now(),
+                resume: false,
+            },
+        );
         self.save();
     }
 }
@@ -160,45 +262,70 @@ pub fn unix_now() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
-/// Windows "Show animations" turned off, or FOLIO_REDUCED_MOTION=1.
-/// Integration note: same signal as the design branch's theme::reduced_motion once merged.
-pub fn reduced_motion() -> bool {
-    static CACHE: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
-    if let Some(v) = std::env::var_os("FOLIO_REDUCED_MOTION") {
-        return v == "1";
+/// A random version 4 UUID, the form Claude Code takes for `--session-id`.
+pub fn new_uuid() -> String {
+    let mut b = rand::random::<u128>().to_be_bytes();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+/// A UUID as Claude writes it: 36 characters of hex digits and dashes.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+/// Claude's transcript folder for sessions started in `folder` (Windows or WSL home).
+fn claude_projects(folder: &str) -> Option<PathBuf> {
+    if let Some((distro, _)) = workspace::split(folder) {
+        let home = crate::providers::wsl_home(&distro)?;
+        return Some(PathBuf::from(workspace::unc(&distro, &home)).join(".claude").join("projects"));
     }
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, v)) = *c {
-        if at.elapsed() < Duration::from_secs(3) {
-            return v;
-        }
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude")))?;
+    Some(base.join("projects"))
+}
+/// Whether Claude saved conversation `id`. None when the folder cannot be checked.
+fn transcript(id: &str, folder: &str) -> Option<bool> {
+    let dir = claude_projects(folder)?;
+    let file = format!("{id}.jsonl");
+    let entries = fs::read_dir(&dir).ok()?;
+    Some(entries.flatten().any(|e| e.path().join(&file).is_file()))
+}
+/// Arguments that continue the last conversation of a pane, verified against each CLI's
+/// `--help`: Claude `--resume <id>` (or `--continue` without an id), Codex `resume --last`,
+/// Gemini `--resume latest`. Also returns the notice to show.
+pub fn resume_args(kind: usize, s: Option<&Session>, folder: &str, name: &str) -> (Vec<String>, String) {
+    let arg = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    match kind {
+        0 => match s.map(|s| s.id.as_str()).filter(|id| is_uuid(id)) {
+            Some(id) if transcript(id, folder) != Some(false) => {
+                (arg(&["--resume", id]), format!("{name} · continuing its last conversation"))
+            }
+            Some(_) => (vec![], format!("{name} had no saved conversation yet · started a new one")),
+            None => (arg(&["--continue"]), format!("{name} · continuing the latest conversation in this folder")),
+        },
+        1 => (arg(&["resume", "--last"]), format!("{name} · continuing the latest conversation in this folder")),
+        2 => (arg(&["--resume", "latest"]), format!("{name} · continuing the latest conversation in this folder")),
+        _ => (vec![], format!("{name} restarted")),
     }
-    let mut on: i32 = 1;
-    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer we pass.
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
-            windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION,
-            0,
-            &mut on as *mut i32 as *mut _,
-            0,
-        );
-    }
-    *c = Some((Instant::now(), on == 0));
-    on == 0
 }
 /// Presentation of a session state in the header chip.
 pub fn status_style(s: Option<Status>) -> (String, Color32) {
-    let soft = Color32::from_rgb(112, 106, 84);
+    let th = t();
+    let soft = th.muted;
+    let ask = if th.dark { Color32::from_rgb(240, 152, 98) } else { Color32::from_rgb(184, 82, 28) };
     match s {
         None => ("Not running".into(), soft),
-        Some(Status::Starting) => ("Starting".into(), Color32::from_rgb(150, 100, 14)),
-        Some(Status::Working) => ("Working".into(), Color32::from_rgb(24, 118, 80)),
-        Some(Status::Waiting) => ("Waiting for input".into(), Color32::from_rgb(184, 82, 28)),
+        Some(Status::Starting) => ("Starting".into(), th.warning),
+        Some(Status::Working) => ("Working".into(), th.success),
+        Some(Status::Waiting) => ("Waiting for input".into(), ask),
         Some(Status::Idle) => ("Idle".into(), soft),
         Some(Status::Exited(code)) => match code {
             Some(0) | None => ("Exited · 0".into(), soft),
             Some(0xC000_013A) => ("Exited · Ctrl+C".into(), soft),
-            Some(c) => (format!("Exited · {c}"), Color32::from_rgb(176, 52, 40)),
+            Some(c) => (format!("Exited · {c}"), th.danger),
         },
     }
 }
@@ -210,14 +337,12 @@ fn pill(ui: &mut Ui, p: &Painter, r: Rect, id: Id, fill: Color32, enabled: bool)
     } else {
         res
     };
-    let hover = ui.ctx().animate_bool_with_time(id.with("h"), res.hovered() && enabled, 0.11);
-    let down = ui
-        .ctx()
-        .animate_bool_with_time(id.with("d"), res.is_pointer_button_down_on(), 0.07);
+    let hover = motion::fade(ui.ctx(), id.with("h"), res.hovered() && enabled, 0.11);
+    let down = motion::fade(ui.ctx(), id.with("d"), res.is_pointer_button_down_on(), 0.07);
     let r = r.shrink(down);
     p.rect_filled(r, r.height() / 2., fill.gamma_multiply(1. + hover * 0.7));
     if res.has_focus() {
-        p.rect_stroke(r.expand(1.5), r.height() / 2. + 1.5, (1.2, GREEN), StrokeKind::Outside);
+        p.rect_stroke(r.expand(1.5), r.height() / 2. + 1.5, (1.2, t().accent), StrokeKind::Outside);
     }
     res
 }
@@ -269,6 +394,7 @@ pub fn header(
     reserve: f32,
 ) {
     let ctx = ui.ctx().clone();
+    let th = t();
     let id = o.id;
     let kind = o.kind.min(3);
     let name = o.name().to_string();
@@ -276,11 +402,10 @@ pub fn header(
         crew.names.insert(id, name.clone());
     }
     let now = ctx.input(|i| i.time);
-    let motion = !reduced_motion() && crew.freeze.is_none();
+    let motion = !motion::reduced_motion(&ctx) && crew.freeze.is_none();
     let cy = head.center().y;
     let tile = Rect::from_center_size(pos2(head.left() + 22. * z, cy), vec2(24. * z, 24. * z));
-    p.rect_filled(tile, 7. * z, PROVIDER_COLOR[kind]);
-    icon(p, tile.center(), PROVIDER_ICON[kind], 14. * z, CARD);
+    provider_tile(p, tile.center(), 24. * z, kind);
     let live = term.as_ref().is_some_and(|t| !t.ended);
     let mut term = term;
     let status = term.as_deref_mut().map(|t| t.status());
@@ -340,14 +465,14 @@ pub fn header(
         }
         if received > 0 {
             let badge = r.right_top() + vec2(-2. * z, 4.5 * z);
-            p.circle_filled(badge, 6.5 * z, CARD);
-            p.circle_filled(badge, 5.5 * z, if open { CARD } else { GREEN });
+            p.circle_filled(badge, 6.5 * z, th.surface);
+            p.circle_filled(badge, 5.5 * z, if open { th.accent_ink } else { th.accent });
             p.text(
                 badge,
                 Align2::CENTER_CENTER,
                 received.min(9).to_string(),
-                FontId::new(8.5 * z, FontFamily::Name("bold".into())),
-                if open { GREEN } else { CARD },
+                font(8.5 * z, true),
+                if open { th.accent } else { th.accent_ink },
             );
         }
         history = Some(r);
@@ -355,8 +480,8 @@ pub fn header(
     // Left cluster: name, role, status. Collapse the role and chip before the name.
     let x0 = tile.right() + 9. * z;
     let room = (right - 8. * z - x0).max(0.);
-    let bold = FontId::new(14. * z, FontFamily::Name("bold".into()));
-    let small = FontId::new(12. * z, FontFamily::Name("bold".into()));
+    let bold = font(14. * z, true);
+    let small = font(12. * z, true);
     let role = crew.roles.get(&id).cloned();
     let (label, col) = status_style(status);
     let label = if label.starts_with("Waiting") && room < 330. * z {
@@ -364,10 +489,10 @@ pub fn header(
     } else {
         label
     };
-    let name_w = p.layout_no_wrap(name.clone(), bold.clone(), INK).size().x;
+    let name_w = p.layout_no_wrap(name.clone(), bold.clone(), th.ink).size().x;
     let role_text = role.as_ref().map(|r| r.name().to_string()).unwrap_or_else(|| "Role".into());
-    let role_full = p.layout_no_wrap(role_text.clone(), small.clone(), INK).size().x + 34. * z;
-    let chip_full = p.layout_no_wrap(label.clone(), small.clone(), INK).size().x + 32. * z;
+    let role_full = p.layout_no_wrap(role_text.clone(), small.clone(), th.ink).size().x + 34. * z;
+    let chip_full = p.layout_no_wrap(label.clone(), small.clone(), th.ink).size().x + 32. * z;
     let gap = 7. * z;
     let show_role = kind < 3 && (role.is_some() || interactive);
     let mut role_w = if show_role { role_full } else { 0. };
@@ -384,23 +509,23 @@ pub fn header(
     let mut w = name_w;
     while w > name_room && shown.chars().count() > 2 {
         shown = library::short(&name, shown.chars().count() - 1);
-        w = p.layout_no_wrap(shown.clone(), bold.clone(), INK).size().x;
+        w = p.layout_no_wrap(shown.clone(), bold.clone(), th.ink).size().x;
     }
-    p.text(pos2(x0, cy), Align2::LEFT_CENTER, &shown, bold, INK);
+    p.text(pos2(x0, cy), Align2::LEFT_CENTER, &shown, bold, th.ink);
     let mut x = x0 + w + gap;
     if show_role {
         let r = Rect::from_min_size(pos2(x, cy - 11. * z), vec2(role_w, 22. * z));
-        let tint = role.as_ref().map(Role::color).unwrap_or(SOFT);
+        let tint = role.as_ref().map(Role::color).unwrap_or(th.muted);
         let res = pill(
             ui,
             p,
             r,
             Id::new(("role", id)),
-            if role.is_some() { tint.gamma_multiply(0.13) } else { Color32::TRANSPARENT },
+            if role.is_some() { tint.gamma_multiply(0.14) } else { Color32::TRANSPARENT },
             interactive,
         );
         if role.is_none() {
-            p.rect_stroke(r, r.height() / 2., (1., LINE), StrokeKind::Inside);
+            p.rect_stroke(r, r.height() / 2., (1., th.line), StrokeKind::Inside);
         }
         let glyph = role.as_ref().map(Role::icon).unwrap_or("plus");
         if role_w < role_full {
@@ -423,7 +548,7 @@ pub fn header(
         x = r.right() + gap;
     }
     let chip = Rect::from_min_size(pos2(x, cy - 11. * z), vec2(chip_w, 22. * z));
-    p.rect_filled(chip, 11. * z, col.gamma_multiply(0.12));
+    p.rect_filled(chip, 11. * z, col.gamma_multiply(0.13));
     let dot = chip.left_center() + vec2(if chip_w < chip_full { chip_w / 2. } else { 13. * z }, 0.);
     indicator(p, dot, status, col, z, now, motion && o.monitor);
     if chip_w >= chip_full {
@@ -454,10 +579,10 @@ pub fn header(
             Align2::LEFT_CENTER,
             library::short(&format!("{env} · {place}"), chars.max(4)),
             FontId::proportional(12. * z),
-            SOFT,
+            th.muted,
         );
     }
-    let tint = workspace::TINT[o.tint.min(4)];
+    let tint = workspace::tint(o.tint);
     p.line_segment(
         [head.left_bottom() + vec2(4., -1.), head.right_bottom() - vec2(4., 1.)],
         (2., tint),
@@ -470,6 +595,7 @@ pub fn header(
 }
 /// The role picker opened from a header badge.
 fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
+    let th = t();
     let width = 214.;
     let at = pos2(anchor.left(), anchor.bottom() + 6.);
     let current = crew.roles.get(&id).cloned();
@@ -481,8 +607,8 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
             let h = 6. * 36. + 58.;
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
             let p = ui.painter();
-            surface(p, rect, 12, CARD, LINE);
-            text(p, rect.left_top() + vec2(14., 20.), "Role", 13., SOFT, true);
+            elevated(p, rect, 12, th.raised, th.line_soft, 2);
+            text(p, rect.left_top() + vec2(14., 20.), "Role", 13., th.muted, true);
             let mut y = rect.top() + 36.;
             let mut options: Vec<Option<Role>> = Role::PRESETS.iter().cloned().map(Some).collect();
             options.push(Some(Role::Custom(crew.custom.clone())));
@@ -498,17 +624,17 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                     (Some(Role::Custom(_)), Some(Role::Custom(_))) => true,
                     (a, b) => a == b,
                 };
-                let hover = ui.ctx().animate_bool_with_time(res.id.with("h"), res.hovered(), 0.1);
+                let hover = motion::fade(ui.ctx(), res.id.with("h"), res.hovered(), 0.1);
                 let p = ui.painter();
                 if selected || hover > 0. {
-                    p.rect_filled(row, 8, if selected { Color32::from_rgb(224, 233, 208) } else { HOVER.gamma_multiply(hover) });
+                    p.rect_filled(row, 8, if selected { th.accent_soft } else { fade(th.hover, hover) });
                 }
                 if res.has_focus() {
-                    p.rect_stroke(row, 8, (1.2, GREEN), StrokeKind::Inside);
+                    p.rect_stroke(row, 8, (1.2, th.accent), StrokeKind::Inside);
                 }
                 let (glyph, tint, label) = match &opt {
                     Some(r) => (r.icon(), r.color(), r.name().to_string()),
-                    None => ("circle-dashed", SOFT, "No role".to_string()),
+                    None => ("circle-dashed", th.muted, "No role".to_string()),
                 };
                 icon(p, row.left_center() + vec2(16., 0.), glyph, 15., tint);
                 if custom {
@@ -517,7 +643,7 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                         TextEdit::singleline(&mut crew.custom)
                             .frame(false)
                             .hint_text("Custom role…")
-                            .text_color(INK)
+                            .text_color(th.ink)
                             .char_limit(24)
                             .font(FontId::proportional(14.)),
                     );
@@ -531,9 +657,9 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
                         close = true;
                     }
                 } else {
-                    text(p, row.left_center() + vec2(32., 0.), &label, 14., INK, selected);
+                    text(p, row.left_center() + vec2(32., 0.), &label, 14., th.ink, selected);
                     if selected {
-                        icon(p, row.right_center() - vec2(14., 0.), "check", 14., GREEN);
+                        icon(p, row.right_center() - vec2(14., 0.), "check", 14., th.accent);
                     }
                     if res.clicked() {
                         crew.set_role(id, opt.clone());
@@ -550,8 +676,192 @@ fn role_menu(ctx: &Context, crew: &mut Crew, id: u64, anchor: Rect) {
         crew.save();
     }
 }
+/// A terminal pane body with the agents feature on top: the live session (or the start and
+/// exit overlays, with Continue last conversation when there is one) and the approval card
+/// for messages other agents want to send to this pane.
+#[allow(clippy::too_many_arguments)]
+pub fn pane(
+    ui: &mut Ui,
+    p: &Painter,
+    o: &Item,
+    term: Option<&mut Terminal>,
+    crew: &mut Crew,
+    body: Rect,
+    z: f32,
+    scale: f32,
+    focus: bool,
+    wheel: bool,
+) -> PaneEvents {
+    let id = o.id;
+    let kind = o.kind.min(3);
+    let mut term = term;
+    let status = match term.as_deref_mut() {
+        Some(t) => {
+            if kind < 3 && !t.ended {
+                crew.remember(id, t);
+            }
+            Some(t.status())
+        }
+        None => None,
+    };
+    let offer = kind < 3 && crew.sessions.get(&id).is_some_and(|s| s.kind == kind);
+    let ev = terminal::pane(ui, p, term, id, body, z, scale, focus, wheel, offer);
+    if ev.restart && offer {
+        if let Some(s) = crew.sessions.get_mut(&id) {
+            s.resume = ev.resume;
+        }
+        crew.save();
+    }
+    if kind < 3 {
+        crate::relay::card(ui, p, body, z, crew, id, status);
+    }
+    ev
+}
+/// A member of a crew template: its role and the provider that fills it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub role: Role,
+    pub kind: usize,
+    /// Why the member is left out (its CLI is missing), if it is.
+    pub skip: Option<String>,
+}
+/// The default crew for the given provider readiness: Planner on Claude Code, Builder on
+/// Codex, Reviewer on Gemini when installed (a second model for review), otherwise on
+/// Claude Code. Members whose CLI is missing are marked skipped.
+pub fn plan(ready: &[Found; 4]) -> Vec<Member> {
+    let usable = |k: usize| !matches!(ready[k], Found::Missing | Found::Failed(_));
+    let member = |role: Role, kind: usize| Member {
+        role,
+        kind,
+        skip: (!usable(kind)).then(|| format!("{} is not installed", crate::providers::LABELS[kind])),
+    };
+    let reviewer = if matches!(ready[2], Found::Ready(_)) || !usable(0) { 2 } else { 0 };
+    vec![member(Role::Planner, 0), member(Role::Builder, 1), member(Role::Reviewer, reviewer)]
+}
+/// Text of the shared brief note a new crew starts with.
+pub const BRIEF: &str = "Crew brief: write the goal here.\n\nPlanner splits it into steps for Builder.\nBuilder implements, then asks Reviewer.\nReviewer checks and reports back.\nYou approve every message between them.";
+/// Appearance and access for the panes of a new crew, from the picker.
+#[derive(Clone, Copy)]
+pub struct CrewLook {
+    pub canvas: bool,
+    pub monitor: bool,
+    pub font: usize,
+}
+impl Default for CrewLook {
+    fn default() -> Self {
+        Self { canvas: false, monitor: true, font: 0 }
+    }
+}
 impl App {
+    /// Opens a crew in the project folder, from the palette. Readiness comes from the
+    /// provider cache (Windows or the folder's WSL distribution).
+    pub fn new_crew(&mut self, ctx: &Context) {
+        let folder = self.data.folder.clone();
+        let ready = match workspace::split(&folder) {
+            Some((distro, _)) => crate::providers::wsl(&distro, ctx),
+            // Settle providers still being detected, so the Reviewer pick is stable.
+            None => [0, 1, 2, 3].map(|k| match crate::providers::windows(k) {
+                Found::Checking => crate::providers::resolve(k).map(Found::Ready).unwrap_or(Found::Missing),
+                f => f,
+            }),
+        };
+        if let Err(e) = self.spawn_crew(ctx, folder, &ready, CrewLook::default()) {
+            self.notice = e;
+        }
+    }
+    /// Places a Planner, Builder and Reviewer left to right in `folder`, linked in that
+    /// order, with a shared brief note above linked to all three. Canvas access starts off.
+    /// Members whose CLI is missing or fails to start are skipped and named in the notice.
+    pub fn spawn_crew(&mut self, ctx: &Context, folder: String, ready: &[Found; 4], look: CrewLook) -> Result<(), String> {
+        if !Path::new(&folder).is_dir() {
+            return Err("Folder unavailable. Choose an existing project root.".into());
+        }
+        let members = plan(ready);
+        let (w, h, gap) = (460., 360., 84.);
+        let n = members.iter().filter(|m| m.skip.is_none()).count();
+        if n == 0 {
+            return Err("Install Claude Code, Codex or Gemini to start a crew".into());
+        }
+        let row = n as f32 * w + (n as f32 - 1.) * gap;
+        let left = self
+            .data
+            .items
+            .iter()
+            .map(|v| v.x + v.w + 120.)
+            .reduce(f32::max)
+            .unwrap_or(-row / 2.);
+        let top = 0.;
+        let mut skipped: Vec<String> = members.iter().filter_map(|m| m.skip.clone().map(|why| format!("{} skipped · {why}", m.role.name()))).collect();
+        let mut placed: Vec<u64> = vec![];
+        let mut x = left;
+        for m in members.iter().filter(|m| m.skip.is_none()) {
+            let id = self.data.next;
+            match Terminal::open(m.kind, Path::new(&folder), ctx.clone(), false, "") {
+                Ok(mut term) => {
+                    if let Some(b) = term.bridge.as_mut() {
+                        b.enabled = look.canvas;
+                    }
+                    self.terms.insert(id, term);
+                }
+                Err(e) => {
+                    skipped.push(format!("{} skipped · {e}", m.role.name()));
+                    continue;
+                }
+            }
+            self.data.next += 1;
+            let mut item = Item::new(id, m.kind, x, top, folder.clone());
+            item.w = w;
+            item.h = h;
+            item.monitor = look.monitor;
+            item.font = look.font;
+            item.tint = match m.role {
+                Role::Planner => 1,
+                Role::Reviewer => 2,
+                _ => 0,
+            };
+            self.data.items.push(item);
+            self.crew.roles.insert(id, m.role.clone());
+            placed.push(id);
+            x += w + gap;
+        }
+        if placed.is_empty() {
+            return Err(skipped.join(" · "));
+        }
+        let span = x - gap - left;
+        let note_id = self.data.next;
+        self.data.next += 1;
+        let (nw, nh) = (380., 236.);
+        // Centers further apart vertically than horizontally make every link leave the
+        // note's bottom edge and enter a pane's top edge.
+        let note_y = top + h / 2. - span.min(w + gap) - 40. - nh / 2.;
+        let mut note = Item::new(note_id, NOTE, left + span / 2. - nw / 2., note_y, folder);
+        note.w = nw;
+        note.h = nh;
+        note.body = BRIEF.into();
+        self.data.items.push(note);
+        for &id in &placed {
+            self.data.links.push((note_id, id));
+        }
+        for pair in placed.windows(2) {
+            self.data.links.push((pair[0], pair[1]));
+        }
+        self.crew.save();
+        self.reset();
+        self.focus = placed.first().copied();
+        self.ed.selected = placed.clone();
+        self.dirty = true;
+        self.dialog = None;
+        self.fit(ctx.screen_rect());
+        let names: Vec<&str> = placed.iter().filter_map(|id| self.crew.roles.get(id).map(|r| r.name())).collect();
+        self.notice = if skipped.is_empty() {
+            format!("Crew ready · {} · messages between agents wait for your approval", names.join(", "))
+        } else {
+            format!("Crew ready · {} · {}", names.join(", "), skipped.join(" · "))
+        };
+        Ok(())
+    }
     /// Starts a fresh process for an exited or not-yet-started pane, keeping canvas access.
+    /// Continues the last conversation when the person chose Continue on the pane.
     pub fn restart(&mut self, id: u64, ctx: &Context) {
         let Some(o) = self.data.items.iter().find(|v| v.id == id) else {
             return;
@@ -562,21 +872,66 @@ impl App {
             .get(&id)
             .and_then(|t| t.bridge.as_ref())
             .is_some_and(|b| b.enabled);
+        let session = self.crew.sessions.get(&id).filter(|s| s.kind == kind && s.resume).cloned();
+        let (extra, note) = match &session {
+            Some(s) => resume_args(kind, Some(s), &folder, &name),
+            None => (vec![], format!("{name} restarted")),
+        };
         self.terms.remove(&id);
-        match Terminal::open(kind, Path::new(&folder), ctx.clone(), false, "") {
+        match Terminal::launch(kind, Path::new(&folder), ctx.clone(), false, "", &extra) {
             Ok(mut t) => {
                 if let Some(b) = t.bridge.as_mut() {
                     b.enabled = canvas;
                 }
                 self.terms.insert(id, t);
                 self.focus = Some(id);
-                self.notice = format!("{name} restarted");
+                self.notice = note;
             }
             Err(e) => self.notice = e,
         }
     }
+    /// Keeps crew records in step with the boards: drops messages whose endpoints or link
+    /// are gone, and leaves records of deleted items out of crew.json.
+    pub fn crew_upkeep(&mut self) {
+        let lib = &self.data.library;
+        let sig = (
+            self.data.items.len(),
+            self.data.items.iter().fold(0u64, |a, o| a.wrapping_add(o.id.wrapping_mul(0x9E37_79B9_7F4A_7C15))),
+            lib.others.iter().map(|p| p.items.len()).sum::<usize>(),
+            lib.trash.iter().flat_map(|t| &t.pages).map(|p| p.items.len()).sum::<usize>(),
+        );
+        if sig != self.crew.sig {
+            self.crew.sig = sig;
+            let keep: HashSet<u64> = self
+                .data
+                .items
+                .iter()
+                .chain(lib.others.iter().flat_map(|p| &p.items))
+                .chain(lib.trash.iter().flat_map(|t| &t.pages).flat_map(|p| &p.items))
+                .map(|o| o.id)
+                .collect();
+            self.crew.prune(keep);
+        }
+        if self.crew.relay.busy() || !self.crew.relay.grants.is_empty() {
+            let (items, links) = (&self.data.items, &self.data.links);
+            self.crew.relay.revoke(|m| {
+                if !items.iter().any(|o| o.id == m.to.id) {
+                    Some("the receiving pane was closed")
+                } else if !items.iter().any(|o| o.id == m.from.id) {
+                    Some("the sending pane was closed")
+                } else if !links.contains(&m.link) {
+                    Some("the link was removed")
+                } else {
+                    None
+                }
+            });
+            let links = links.clone();
+            self.crew.relay.grants.retain(|&(a, b), _| links.contains(&(a, b)) || links.contains(&(b, a)));
+        }
+    }
     /// The quit confirmation: lists live sessions, then stops each one gracefully.
     pub fn quit_modal(&mut self, ctx: &Context, r: Rect) {
+        let th = t();
         let time = ctx.input(|i| i.time);
         let mut live: Vec<u64> = self
             .terms
@@ -607,7 +962,7 @@ impl App {
         let size = vec2(472., 176. + rows as f32 * 46. + if live.len() > 6 { 22. } else { 0. });
         let boxr = Rect::from_center_size(r.center(), size);
         ctx.layer_painter(LayerId::new(Order::Middle, Id::new("shade")))
-            .rect_filled(r, 0, Color32::from_black_alpha(94));
+            .rect_filled(r, 0, th.veil);
         let stopping = self.crew.quitting.is_some();
         Area::new(Id::new("quit-dialog"))
             .order(Order::Foreground)
@@ -617,14 +972,14 @@ impl App {
                 let root = ui.min_rect().min;
                 let at = |x, y| root + vec2(x, y);
                 let p = ui.painter().clone();
-                surface(&p, Rect::from_min_size(root, size), 22, CARD, LINE);
+                elevated(&p, Rect::from_min_size(root, size), 22, th.raised, th.line_soft, 3);
                 let n = live.len();
                 text(
                     &p,
                     at(24., 38.),
                     &format!("End {n} live session{}?", if n == 1 { "" } else { "s" }),
                     21.,
-                    INK,
+                    th.ink,
                     true,
                 );
                 text(
@@ -636,48 +991,46 @@ impl App {
                         "The layout is saved. Each session gets Ctrl+C before it closes."
                     },
                     14.,
-                    SOFT,
+                    th.muted,
                     false,
                 );
                 let list = Rect::from_min_size(at(20., 90.), vec2(size.x - 40., rows as f32 * 46.));
-                p.rect_filled(list, 12, Color32::from_rgb(250, 244, 222));
+                p.rect_filled(list, 12, th.sunken);
                 for (i, id) in live.iter().take(6).enumerate() {
                     let row = Rect::from_min_size(list.min + vec2(0., i as f32 * 46.), vec2(list.width(), 46.));
                     if i > 0 {
-                        p.line_segment([row.left_top() + vec2(12., 0.), row.right_top() - vec2(12., 0.)], (1., LINE));
+                        p.line_segment([row.left_top() + vec2(12., 0.), row.right_top() - vec2(12., 0.)], (1., th.line_soft));
                     }
                     let Some(t) = self.terms.get_mut(id) else { continue };
                     let kind = t.kind;
                     let status = t.status();
-                    let tile = Rect::from_center_size(row.left_center() + vec2(24., 0.), vec2(26., 26.));
-                    p.rect_filled(tile, 7, PROVIDER_COLOR[kind]);
-                    icon(&p, tile.center(), PROVIDER_ICON[kind], 15., CARD);
+                    provider_tile(&p, row.left_center() + vec2(24., 0.), 26., kind);
                     let name = self
                         .crew
                         .names
                         .get(id)
                         .cloned()
                         .unwrap_or_else(|| NAMES[kind].to_string());
-                    text(&p, row.left_center() + vec2(46., -8.), &library::short(&name, 22), 14., INK, true);
+                    text(&p, row.left_center() + vec2(46., -8.), &library::short(&name, 22), 14., th.ink, true);
                     let role = self.crew.roles.get(id).map(|r| r.name().to_string());
                     let sub = match role {
                         Some(r) => format!("{} · {r}", crate::providers::LABELS[kind]),
                         None => crate::providers::LABELS[kind].to_string(),
                     };
-                    text(&p, row.left_center() + vec2(46., 10.), &sub, 12., SOFT, false);
+                    text(&p, row.left_center() + vec2(46., 10.), &sub, 12., th.muted, false);
                     let (label, col) = if t.stopping() {
-                        ("Stopping…".to_string(), Color32::from_rgb(150, 100, 14))
+                        ("Stopping…".to_string(), th.warning)
                     } else {
                         status_style(Some(status))
                     };
-                    let w = p.layout_no_wrap(label.clone(), FontId::new(12., FontFamily::Name("bold".into())), col).size().x + 32.;
+                    let w = measure(ui.ctx(), &label, 12., true) + 32.;
                     let chip = Rect::from_min_size(pos2(row.right() - 14. - w, row.center().y - 11.), vec2(w, 22.));
-                    p.rect_filled(chip, 11, col.gamma_multiply(0.12));
+                    p.rect_filled(chip, 11, col.gamma_multiply(0.13));
                     indicator(&p, chip.left_center() + vec2(13., 0.), Some(status), col, 1., time, false);
                     text(&p, chip.left_center() + vec2(24., 0.), &label, 12., col, true);
                 }
                 if live.len() > 6 {
-                    text(&p, at(24., 102. + rows as f32 * 46.), &format!("and {} more", live.len() - 6), 13., SOFT, false);
+                    text(&p, at(24., 102. + rows as f32 * 46.), &format!("and {} more", live.len() - 6), 13., th.muted, false);
                 }
                 let bottom = size.y - 58.;
                 let cancel = !stopping
@@ -703,8 +1056,12 @@ impl App {
             });
     }
     /// The `agents` capture: two real agent sessions with roles, a context handoff in
-    /// flight along the links and the handoff history open. No prompt is sent.
+    /// flight along the links, the Planner's message to the Builder waiting on its approval
+    /// card and the handoff history open. No prompt is sent and nothing is delivered.
     pub fn capture_agents(&mut self, ctx: &Context) {
+        if self.shot.starts_with("crew") {
+            return self.capture_crew(ctx);
+        }
         let folder = format!("{}/build/terminal-qa", crate::terminal::root());
         let _ = fs::create_dir_all(&folder);
         self.crew.freeze = Some(0.3);
@@ -748,7 +1105,7 @@ impl App {
             }
         }
         let now = unix_now();
-        let sample = |agent, outgoing, ago: u64, sources: Vec<u64>, names: &[&str], summary: &str, task: &str| Handoff {
+        let sample = |agent, outgoing, ago: u64, sources: Vec<u64>, names: &[&str], summary: &str, task: &str, kind| Handoff {
             agent,
             outgoing,
             at: now - ago,
@@ -756,19 +1113,69 @@ impl App {
             names: names.iter().map(|s| s.to_string()).collect(),
             summary: summary.into(),
             task: task.into(),
+            kind,
         };
         self.crew.handoffs = vec![
-            sample(4, false, 1500, vec![1], &["Note"], "1 note", "Read the constraints before planning."),
-            sample(4, true, 900, vec![5, 6], &["Note 5", "Note 6"], "2 notes added · 2 links", ""),
-            sample(4, false, 140, vec![3], &["Claude · Planner"], "1 terminal screen", "Implement the three screens from the plan."),
-            sample(3, false, 0, vec![1, 2], &["Split onboarding…", "Sketch 2"], "1 note · 1 sketch", "Plan the onboarding split."),
+            sample(4, false, 1500, vec![1], &["Note"], "1 note", "Read the constraints before planning.", flow::CONTEXT),
+            sample(4, true, 900, vec![5, 6], &["Note 5", "Note 6"], "2 notes added · 2 links", "", flow::CONTEXT),
+            sample(3, false, 600, vec![4], &["Codex · Builder"], "Read Codex's screen", "", flow::READ),
+            sample(3, true, 420, vec![4], &["Codex · Builder"], "Message to Codex", "Start with the Welcome screen; the plan is in the brief.", flow::MESSAGE),
+            sample(4, false, 420, vec![3], &["Claude Code · Planner"], "Message from Claude Code", "Start with the Welcome screen; the plan is in the brief.", flow::MESSAGE),
+            sample(3, false, 0, vec![1, 2], &["Split onboarding…", "Sketch 2"], "1 note · 1 sketch", "Plan the onboarding split.", flow::CONTEXT),
         ];
         let t = ctx.input(|i| i.time);
         flow::start_context(&mut self.crew, &self.data, 3, t);
-        flow::start_context(&mut self.crew, &self.data, 4, t);
-        self.crew.popover = Some(if self.shot == "agents-roles" { (3, Pop::Roles) } else { (4, Pop::Handoffs) });
+        // The Planner asks the Builder to start: the message waits for approval on the
+        // Builder's pane. The capture never approves it, so nothing is typed.
+        let relay = matches!(self.shot.as_str(), "agents" | "agents-narrow" | "agents-relay");
+        if relay {
+            let planner = crate::relay::Peer { id: 3, kind: 0, name: "Claude Code".into(), role: Some(Role::Planner) };
+            let builder = crate::relay::Peer { id: 4, kind: 1, name: "Codex".into(), role: Some(Role::Builder) };
+            let text = "Plan is ready. Implement screen 1 (Welcome) first: hero, two CTAs, keep the navbar from the reference sketch. Put it behind the onboarding_v2 flag and tell Reviewer when the tests pass.";
+            match self.crew.relay.submit(planner.clone(), builder.clone(), (3, 4), text, t) {
+                // agents-relay: the user is editing that message, and the Builder's earlier
+                // question rides an auto-approved link, held while the Planner is busy.
+                Ok(id) if self.shot == "agents-relay" => {
+                    self.crew.relay.draft = Some((id, format!("{text}\nSkip the animation for now.")));
+                    self.crew.relay.set_auto(4, 3, true);
+                    let ask = "Does the Welcome screen keep the old footer links?";
+                    if let Err(e) = self.crew.relay.submit(builder, planner, (3, 4), ask, t) {
+                        self.notice = e;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => self.notice = e,
+            }
+        } else {
+            flow::start_context(&mut self.crew, &self.data, 4, t);
+        }
+        self.crew.popover = match self.shot.as_str() {
+            "agents-roles" => Some((3, Pop::Roles)),
+            "agents-relay" => None,
+            "agents" | "agents-narrow" => Some((3, Pop::Handoffs)),
+            _ => Some((4, Pop::Handoffs)),
+        };
         self.focus = Some(4);
         self.fit(ctx.screen_rect());
+    }
+    /// The `crew` capture: a crew freshly opened from the template in a QA folder, with the
+    /// brief note linked to all three agents. No prompt is sent.
+    pub fn capture_crew(&mut self, ctx: &Context) {
+        let folder = format!("{}/build/terminal-qa", crate::terminal::root());
+        let _ = fs::create_dir_all(&folder);
+        self.data.library.hidden = true;
+        self.data.library.project = "Checkout revamp".into();
+        self.data.items.clear();
+        self.data.links.clear();
+        self.data.next = 1;
+        let ready = [0, 1, 2, 3].map(|k| match crate::providers::resolve(k) {
+            Ok(l) => Found::Ready(l),
+            Err(_) => Found::Missing,
+        });
+        if let Err(e) = self.spawn_crew(ctx, folder, &ready, CrewLook::default()) {
+            self.notice = e;
+        }
+        self.ed.selected.clear();
     }
 }
 /// The `shell` capture's command: history to scroll, styles and 16/256/truecolor output.
@@ -785,7 +1192,7 @@ impl App {
     pub fn capture_due(&mut self, time: f64) -> bool {
         let wait = match self.shot.as_str() {
             "shell" => 4.5,
-            s if s.starts_with("agents") || s == "quit" => 10.,
+            s if s.starts_with("agents") || s.starts_with("crew") || s == "quit" => 10.,
             _ => 2.4,
         };
         let due = self.crew.capture == 2 && self.frames >= 145 && time >= wait;
@@ -797,6 +1204,12 @@ impl App {
     /// Steps of capture modes that need live output first, run once each.
     pub fn capture_tick(&mut self, ctx: &Context) {
         let time = ctx.input(|i| i.time);
+        if self.shot.starts_with("picker-crew") && self.crew.capture == 0 {
+            // The picker with the crew template chosen.
+            crate::providers::warm();
+            self.open_setup(false);
+            self.chosen = workspace::CREW;
+        }
         let step = match self.shot.as_str() {
             "shell" => Some(3.2),
             "agents-edit" | "agents-roles" | "quit" => Some(7.5),
@@ -852,6 +1265,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn h(agent: u64, at: u64) -> Handoff {
+        Handoff {
+            agent,
+            outgoing: false,
+            at,
+            sources: vec![1],
+            names: vec![],
+            summary: "1 note".into(),
+            task: String::new(),
+            kind: flow::CONTEXT,
+        }
+    }
     #[test]
     fn roles_persist_beside_the_library() {
         let path = std::env::temp_dir().join(format!("crew-{}.json", std::process::id()));
@@ -860,25 +1285,71 @@ mod tests {
         c.set_role(7, Some(Role::Reviewer));
         c.set_role(8, Some(Role::Custom("QA lead".into())));
         for i in 0..15 {
-            c.record(Handoff {
-                agent: 7,
-                outgoing: false,
-                at: i,
-                sources: vec![1],
-                names: vec![],
-                summary: "1 note".into(),
-                task: String::new(),
-            });
+            c.record(h(7, i));
         }
+        c.sessions.insert(7, Session { kind: 0, id: new_uuid(), started: 1, resume: true });
+        c.save();
         let back = Crew::load(path.clone());
         assert_eq!(back.roles[&7], Role::Reviewer);
         assert_eq!(back.roles[&8].name(), "QA lead");
         assert_eq!(back.handoffs.len(), 12);
         assert_eq!(back.handoffs[0].at, 3);
-        // Older files without the optional fields still load.
+        assert!(back.sessions[&7].resume && is_uuid(&back.sessions[&7].id));
+        // Closing pane 7 leaves its records out of the file; pane 8 stays.
+        let mut c = back;
+        c.prune(HashSet::from([8]));
+        let pruned = Crew::load(path.clone());
+        assert!(!pruned.roles.contains_key(&7) && pruned.roles.contains_key(&8));
+        assert!(pruned.handoffs.is_empty() && pruned.sessions.is_empty());
+        // Undo can bring the pane back: the records are still in memory and saved again.
+        c.prune(HashSet::from([7, 8]));
+        assert_eq!(Crew::load(path.clone()).handoffs.len(), 12);
+        // Older files without the optional fields still load, and long histories are capped.
         fs::write(&path, br#"{"roles":{"9":"Planner"}}"#).unwrap();
         assert_eq!(Crew::load(path.clone()).roles[&9], Role::Planner);
+        let many: Vec<Handoff> = (0..400).map(|i| h(i % 40, i)).collect();
+        fs::write(&path, serde_json::to_vec(&serde_json::json!({"handoffs": many})).unwrap()).unwrap();
+        let capped = Crew::load(path.clone()).handoffs;
+        assert_eq!(capped.len(), OVERALL);
+        assert_eq!(capped.last().unwrap().at, 399, "the newest survive");
         fs::remove_file(path).unwrap();
         assert_eq!(status_style(Some(Status::Exited(Some(2)))).0, "Exited · 2");
+    }
+    #[test]
+    fn resume_flags_match_each_cli() {
+        let id = new_uuid();
+        assert!(is_uuid(&id) && id.as_bytes()[14] == b'4', "{id}");
+        assert!(!is_uuid("--resume") && !is_uuid(&format!("{id};rm")));
+        let s = |kind, id: &str| Session { kind, id: id.into(), started: 1, resume: true };
+        let folder = std::env::temp_dir().display().to_string();
+        let (codex, _) = resume_args(1, Some(&s(1, "")), &folder, "Codex");
+        assert_eq!(codex, ["resume", "--last"]);
+        let (gemini, _) = resume_args(2, Some(&s(2, "")), &folder, "Gemini");
+        assert_eq!(gemini, ["--resume", "latest"]);
+        let (claude, _) = resume_args(0, Some(&s(0, "")), &folder, "Claude");
+        assert_eq!(claude, ["--continue"], "no id: the latest conversation in the folder");
+        // An id Claude never saved (nothing was said) starts a new conversation instead.
+        let (fresh, note) = resume_args(0, Some(&s(0, &new_uuid())), &folder, "Claude");
+        assert!(fresh.is_empty() && note.contains("no saved conversation"), "{note}");
+        // A tampered id is never passed to the CLI.
+        let (bad, _) = resume_args(0, Some(&s(0, "x; rm -rf /")), &folder, "Claude");
+        assert_eq!(bad, ["--continue"]);
+    }
+    #[test]
+    fn crew_plan_skips_missing_clis() {
+        let ready = |a: bool, b: bool, c: bool| {
+            let f = |on: bool| if on { Found::Ready(crate::providers::Launch::default()) } else { Found::Missing };
+            [f(a), f(b), f(c), f(true)]
+        };
+        let roles = |m: &[Member]| m.iter().map(|m| (m.role.name().to_string(), m.kind, m.skip.is_some())).collect::<Vec<_>>();
+        let all = plan(&ready(true, true, true));
+        assert_eq!(roles(&all), [("Planner".into(), 0, false), ("Builder".into(), 1, false), ("Reviewer".into(), 2, false)]);
+        let no_gemini = plan(&ready(true, true, false));
+        assert_eq!(no_gemini[2].kind, 0, "Reviewer falls back to Claude Code");
+        let no_codex = plan(&ready(true, false, false));
+        assert!(no_codex[1].skip.as_deref().is_some_and(|s| s.contains("Codex")));
+        let only_gemini = plan(&ready(false, false, true));
+        assert_eq!(roles(&only_gemini)[2], ("Reviewer".into(), 2, false));
+        assert!(only_gemini[0].skip.is_some());
     }
 }

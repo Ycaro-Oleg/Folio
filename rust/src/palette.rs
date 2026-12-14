@@ -116,6 +116,7 @@ pub enum Cmd {
     Scale(i8),
     WhatsNew,
     Library(library::LibCmd),
+    NewCrew,
 }
 pub struct Entry {
     pub cmd: Cmd,
@@ -202,6 +203,7 @@ impl App {
         ] {
             add(Cmd::Dock(Act::Tool(tool)), name.into(), "Tools", icon, key, words);
         }
+        add(Cmd::NewCrew, "New crew".into(), "Create", "users", "", "team planner builder reviewer agents template");
         add(Cmd::Paste, "Paste screenshot".into(), "Create", "clipboard", "Ctrl+V", "image clipboard");
         for (a, title, icon, key, words) in self.arrange_commands() {
             add(Cmd::Arrange(a), title, "Arrange", icon, key, words);
@@ -343,6 +345,7 @@ impl App {
             Cmd::Settings => self.ux.settings = true,
             Cmd::Paste => self.paste_image(ctx, true),
             Cmd::Arrange(a) => self.arrange(a),
+            Cmd::NewCrew => self.new_crew(ctx),
             Cmd::ProjectFolder => self.open_setup(true),
             Cmd::NewProject | Cmd::NewFolder => {
                 let folder = cmd == Cmd::NewFolder;
