@@ -190,7 +190,7 @@ impl App {
                         origin.y.rem_euclid(gap) + j as f32 * gap,
                     ),
                     0.8,
-                    Color32::from_black_alpha(39),
+                    t().dot,
                 );
             }
         }

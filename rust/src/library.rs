@@ -55,7 +55,7 @@ impl App {
         }
         out
     }
-    fn open_project(&mut self, i: usize, ctx: &Context) {
+    pub(crate) fn open_project(&mut self, i: usize, ctx: &Context) {
         self.data.switch(i);
         self.reset();
         self.dialog = None;

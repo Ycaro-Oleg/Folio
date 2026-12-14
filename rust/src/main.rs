@@ -7,8 +7,16 @@ mod theme;
 mod agent;
 mod clipboard;
 mod context;
+mod help;
 mod library;
+mod minimap;
+mod motion;
+mod palette;
+mod settings;
 mod terminal;
+mod toast;
+mod ux;
+mod welcome;
 mod workspace;
 use context::{fit_image, IMAGE};
 use eframe::egui::*;
@@ -24,7 +32,7 @@ use terminal::{Terminal, NAMES};
 use canvas::sketch;
 use model::*;
 use theme::*;
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Dialog {
     Create(bool),
     Add,
@@ -55,6 +63,8 @@ struct App {
     frames: u32,
     pending: Option<(u64, f64)>,
     _lock: Option<fs::File>,
+    /// Design layer: prefs, toasts, palette, help, settings and overlay motion (ux.rs).
+    ux: ux::Ux,
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -64,6 +74,7 @@ impl eframe::App for App {
             self.fit(r);
             self.frames = 1;
         }
+        self.ux_begin(ctx, r);
 
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_exit
@@ -87,7 +98,8 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(45));
             }
         }
-        let modal = self.dialog.is_some();
+        // Overlays (palette, help, settings) block the board like dialogs do.
+        let modal = self.dialog.is_some() || self.ux.overlay_open();
         let image_paste = clipboard::take();
         if !modal {
             let dropped = ctx.input(|i| {
@@ -105,11 +117,8 @@ impl eframe::App for App {
             }
         }
         CentralPanel::default()
-            .frame(Frame::NONE.fill(PAPER))
+            .frame(Frame::NONE.fill(t().paper))
             .show(ctx, |ui| {
-                if modal {
-                    ui.disable();
-                }
                 self.board(ui, r, ctx);
                 self.sidebar(ui, r, ctx);
             });
@@ -128,6 +137,8 @@ impl eframe::App for App {
                 self.reset();
             }
         }
+        // Dialog motion, overlays, and `notice` turned into toasts.
+        self.ux_end(ctx, r);
         if self.dirty {
             self.history = None;
         }
@@ -138,7 +149,10 @@ impl eframe::App for App {
             self.save_board()
         }
         if !self.shot.is_empty() {
-            self.frames += 1;
+            // Frames can be a few ms apart: hold the last one until staged motion has settled.
+            if self.frames < 144 || time > 1.8 {
+                self.frames += 1;
+            }
             ctx.request_repaint();
             if self.frames == 145 {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
@@ -146,7 +160,12 @@ impl eframe::App for App {
             for event in ctx.input(|i| i.events.clone()) {
                 if let Event::Screenshot { image, .. } = event {
                     let mut enc = png::Encoder::new(
-                        fs::File::create(format!("{}/build/{}.png", crate::terminal::root(), self.shot)).unwrap(),
+                        fs::File::create(format!(
+                            "{}/build/{}.png",
+                            crate::terminal::root(),
+                            self.ux.shot_name(&self.shot)
+                        ))
+                        .unwrap(),
                         image.size[0] as u32,
                         image.size[1] as u32,
                     );
@@ -177,13 +196,26 @@ fn main() -> eframe::Result {
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle"
+                "paper"
+                    | "picker"
+                    | "shell"
+                    | "links"
+                    | "bundle"
+                    | "night"
+                    | "palette"
+                    | "help"
+                    | "toasts"
+                    | "welcome"
+                    | "settings"
+                    | "dialog"
             )
         })
         .unwrap_or_default();
+    // `<mode> narrow` captures at the minimum window size and writes <mode>-narrow.png.
+    let narrow = !shot.is_empty() && std::env::args().skip(2).any(|a| a == "narrow");
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1220., 770.])
+            .with_inner_size(if narrow { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
@@ -194,10 +226,12 @@ fn main() -> eframe::Result {
             let ctx = &cc.egui_ctx;
             clipboard::install(cc);
             let mut fonts = FontDefinitions::default();
-            for (name, family, file) in [
-                ("body", FontFamily::Proportional, "segoeui"),
-                ("bold", FontFamily::Name("bold".into()), "seguisb"),
-                ("code", FontFamily::Monospace, "consola"),
+            // Segoe UI for text, Segoe UI Semibold for emphasis, Cascadia Mono (or Consolas)
+            // for terminals. The first file found wins; egui's bundled fonts stay as fallback.
+            for (name, family, files) in [
+                ("body", FontFamily::Proportional, &["segoeui"][..]),
+                ("bold", FontFamily::Name("bold".into()), &["seguisb"][..]),
+                ("code", FontFamily::Monospace, &["CascadiaMono", "consola"][..]),
             ] {
                 let mut list = fonts.families[&if name == "code" {
                     FontFamily::Monospace
@@ -205,7 +239,10 @@ fn main() -> eframe::Result {
                     FontFamily::Proportional
                 }]
                     .clone();
-                if let Ok(bytes) = fs::read(format!("C:/Windows/Fonts/{file}.ttf")) {
+                if let Some(bytes) = files
+                    .iter()
+                    .find_map(|f| fs::read(format!("C:/Windows/Fonts/{f}.ttf")).ok())
+                {
                     fonts
                         .font_data
                         .insert(name.into(), FontData::from_owned(bytes).into());
@@ -221,12 +258,20 @@ fn main() -> eframe::Result {
                 .families
                 .insert(FontFamily::Name("lucide".into()), vec!["lucide".into()]);
             ctx.set_fonts(fonts);
-            let mut style = Visuals::light();
-            style.extreme_bg_color = PAPER;
-            style.selection.bg_fill = Color32::from_rgb(178, 209, 185);
-            style.override_text_color = Some(INK);
-            ctx.set_visuals(style);
             let path = PathBuf::from(crate::terminal::root()).join("data/library.json");
+            // Look-and-feel prefs live in data/settings.json; captures use defaults.
+            let mut ux = ux::Ux {
+                narrow,
+                ..Default::default()
+            };
+            if shot.is_empty() {
+                let prefs_path = path.with_file_name("settings.json");
+                ux.prefs = ux::Prefs::load(&prefs_path);
+                ux.prefs_path = Some(prefs_path);
+            }
+            ux.prefs.dark = ux.prefs.dark || shot == "night";
+            set_theme(if ux.prefs.dark { NIGHT } else { LIGHT });
+            apply_visuals(ctx);
             let mut data = Book::default();
             fs::create_dir_all(&data.folder)?;
             let lock = if shot.is_empty() {
@@ -276,6 +321,7 @@ fn main() -> eframe::Result {
                 frames: 0,
                 pending: None,
                 _lock: lock,
+                ux,
             };
             if changed {
                 app.save_board();
@@ -284,7 +330,15 @@ fn main() -> eframe::Result {
                 }
             }
             app.load_images(ctx);
-            if matches!(app.shot.as_str(), "links" | "bundle") {
+            if matches!(app.shot.as_str(), "night" | "palette" | "toasts" | "help" | "settings") {
+                for name in ["Checkout redesign", "Agent playground"] {
+                    let mut page = library::Page::default();
+                    page.group = app.data.library.group.clone();
+                    page.project = name.into();
+                    app.data.library.others.push(page);
+                }
+            }
+            if matches!(app.shot.as_str(), "links" | "bundle" | "night" | "palette" | "toasts") {
                 app.data.library.right = app.shot == "bundle";
                 app.data.library.project = "Navigation study".into();
                 app.data.items.clear();
@@ -297,9 +351,12 @@ fn main() -> eframe::Result {
                     item.body = format!("Reference {id}.png");
                     item.w = 430.;
                     item.h = 315.;
-                    let img =
-                        image::open(Path::new(crate::terminal::root()).join(format!("build/{source}.png"))).unwrap();
-                    app.lib.images.insert(id, context::texture(ctx, img));
+                    // Run `paper` and `picker` first; a missing capture shows as unavailable.
+                    if let Ok(img) =
+                        image::open(Path::new(crate::terminal::root()).join(format!("build/{source}.png")))
+                    {
+                        app.lib.images.insert(id, context::texture(ctx, img));
+                    }
                     app.data.items.push(item);
                 }
                 let mut agent = Item::new(4, 1, 270., -147., folder);
@@ -346,6 +403,70 @@ mod test {
         assert_eq!(pix.pixel(280, 160).unwrap().red(), 255);
     }
 }
+/// A headless App for egui-driven tests (no terminals, no persistence).
+#[cfg(test)]
+pub(crate) fn test_app(ctx: &Context) -> App {
+    let mut f = FontDefinitions::default();
+    for name in ["bold", "lucide"] {
+        f.families.insert(
+            FontFamily::Name(name.into()),
+            f.families[&FontFamily::Proportional].clone(),
+        );
+    }
+    ctx.set_fonts(f);
+    let path = Path::new(crate::terminal::root()).join("build/qa-local");
+    fs::create_dir_all(&path).unwrap();
+    let mut app = App {
+        lib: Browser::default(),
+        setup: workspace::Setup::default(),
+        data: Book::default(),
+        path: path.join("ux-test.json"),
+        texture: grain(ctx),
+        terms: HashMap::new(),
+        history: None,
+        focus: None,
+        chosen: 0,
+        tool: 0,
+        source: None,
+        dialog: None,
+        pan: Vec2::ZERO,
+        z: 1.,
+        dirty: false,
+        notice: String::new(),
+        task: String::new(),
+        allow_exit: false,
+        shot: String::new(),
+        frames: 0,
+        pending: None,
+        _lock: None,
+        ux: ux::Ux::default(),
+    };
+    app.data.init();
+    app.data.folder = path.display().to_string();
+    app
+}
+/// Runs one frame through the same pipeline as `update()` (minus terminals and persistence).
+#[cfg(test)]
+pub(crate) fn test_frame(ctx: &Context, a: &mut App, r: Rect, events: Vec<Event>) {
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(r),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            a.ux_begin(ctx, r);
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                a.board(ui, r, ctx);
+                a.sidebar(ui, r, ctx);
+            });
+            if let Some(d) = a.dialog {
+                a.modal(ctx, r, d, 1.)
+            }
+            a.ux_end(ctx, r);
+        },
+    );
+}
 #[cfg(test)]
 #[test]
 fn canvas_workflow() {
@@ -383,33 +504,14 @@ fn canvas_workflow() {
         frames: 0,
         pending: None,
         _lock: None,
+        ux: ux::Ux::default(),
     };
     app.data.init();
     app.data.library.hidden = true;
     app.data.items.truncate(1);
     app.data.folder = path.display().to_string();
     let r = rr(0., 0., 1220., 770.);
-    let frame = |a: &mut App, events: Vec<Event>| {
-        let _ = ctx.run(
-            RawInput {
-                screen_rect: Some(r),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                    if a.dialog.is_some() {
-                        ui.disable();
-                    }
-                    a.board(ui, r, ctx);
-                    a.sidebar(ui, r, ctx);
-                });
-                if let Some(d) = a.dialog {
-                    a.modal(ctx, r, d, 1.)
-                }
-            },
-        );
-    };
+    let frame = |a: &mut App, events: Vec<Event>| test_frame(&ctx, a, r, events);
     let click = |a: &mut App, pos: Pos2, end: Pos2| {
         frame(a, vec![]);
         frame(a, vec![]);
