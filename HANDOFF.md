@@ -1,6 +1,12 @@
-# Resume here
-01 done. Local Git on U:, no remote. Reference github.com/DevoidSloth/ccanvas. Original Java 17 Swing + jpackage. No SDK dependencies.
-02 active | Codex | Board.java, build.ps1. Build native launcher, pan/zoom, pen, notes, folder merge by stable ID, durable local storage. Check with ./build.ps1.
-03 pending | Add visible agent cards, explicit directed runs, custom CLI providers. Test using offline echo.
-04 pending | Verify package, document use and limitations.
-User wants personal tldraw/Miro meets Obsidian and multi-agent orchestration. Windows first. Keep private data and build on U:. Claude Desktop Code can open this directory and resume.
+# Resume here • Folio • 2026-12-13
+Open U:\Personal TLDRAW in Claude Desktop Code or Codex. This is the authoritative local Git repo. No remote. Read AGENTS.md and DESIGN.md. Owner requires excellent UI/UX, fluid sketching, intentional motion, hover and press feedback, and a Maestri-style view of roles and communication. References https://www.themaestri.app/pt-br and tldraw, Miro, Obsidian, ccanvas. Original Java 17 Swing, Windows first. Keep source, build and boards on U:.
+
+## Checkpoint
+01–04 first slice complete. Board.java contains storage, rendering, UI, providers and tests. build.ps1 uses JDK 17 jpackage. Latest verified build/20261213-220552/Folio/Folio.exe. Launch.cmd points there. No agent currently editing.
+./build.ps1 -Package passed including serialization, merge collision, cycle rejection, offline forwarding, UTF-8 subprocess, drawing/undo and rendering. Reviewed 1160 and 940 pixel previews, corrected logo and zoom label. Packaged --smoke confirmed data path. No live model requests. Manual mouse feel, accessibility, long sessions and actual desktop provider auth are unverified.
+
+## Next task 05 • unclaimed • Board.java and tests
+Start with git status --short and ./build.ps1 in PowerShell 7. Claim this item and checkpoint before edits. Add a per-run history and a visible input inspector. Keep last successful results separate from partial or failed output. Show exact incoming content before sending, warn about stale upstream results, keep Stop visible and never forward failed output. Verify with offline mocks, cancellation, save/restart and two board isolation. Review layouts and interactions per DESIGN.md.
+06 • Provider work. Verify Claude and Codex CLI flags locally, then test real calls only with permission. Add easy OpenCode and other adapters with capability checks. Support explicit project folder selection and bounded two-way exchanges. No automatic ingestion of home directories or provider histories. Current execution is sequential directed text, no PTY or desktop chat control.
+07 • Drawing and organization. Add multicolor ink, shapes, selection, keyboard navigation, reduced motion, board rename, nested folders and reversible merges. Profile large documents. Plan versioned portable storage and migrations before changing schemas.
+Keep one task per owner. Append actual outcomes, exact next command and blockers before yielding. Do not overwrite uncommitted changes.
