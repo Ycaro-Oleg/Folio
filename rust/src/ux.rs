@@ -1003,6 +1003,20 @@ mod tests {
         assert_eq!(app.tool, crate::tools::HAND);
         crate::test_frame(&ctx, &mut app, r, vec![key(Key::Escape, Modifiers::NONE)]);
         assert_eq!(app.tool, 0);
+        // A dialog traps Tab: focus cycles through its field and buttons only.
+        app.lib.group = app.data.library.group.clone();
+        app.dialog = Some(Dialog::Create(false));
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        crate::test_frame(&ctx, &mut app, r, vec![]);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..8 {
+            crate::test_frame(&ctx, &mut app, r, vec![tab(false)]);
+            let s = app.ux.focus_stop.expect("Tab lands inside the dialog");
+            assert_eq!(s.zone, Zone::Dialog);
+            seen.insert(s.id);
+        }
+        assert!(seen.len() >= 3, "field, Cancel and Create take turns: {}", seen.len());
+        app.dialog = None;
     }
     /// Escape closes only the topmost layer: Settings over a tool, a search field over the board.
     #[test]
