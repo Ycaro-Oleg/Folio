@@ -94,7 +94,7 @@ impl App {
             let b = map.rect(rr(o.x, o.y, o.w, o.h));
             let b = Rect::from_center_size(b.center(), b.size().max(vec2(3., 3.)));
             let (fill, edge) = match o.kind {
-                k if k < SKETCH => (th.terminal, workspace::TINT[o.tint.min(4)]),
+                k if k < SKETCH => (th.terminal, workspace::tint(o.tint)),
                 NOTE => (th.note, mix(th.note, Color32::BLACK, 0.15)),
                 IMAGE => (th.info_soft, th.line),
                 FRAME => (fade(th.surface, 0.5), th.line),

@@ -666,7 +666,6 @@ impl App {
             self.z = z;
         }
         // Before the dialog snapshot, so closing dialogs fade out in the right colors.
-        remap_legacy(ctx);
         let layers = [
             LayerId::new(Order::Middle, Id::new("shade")),
             LayerId::new(Order::Foreground, Id::new("dialog")),

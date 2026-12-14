@@ -10,8 +10,6 @@ struct Rig {
     r: Rect,
     /// Modifier keys held during the next frames.
     mods: Modifiers,
-    /// Recolor legacy Paper colors after each frame, as the app does on Night paper.
-    night: bool,
 }
 impl Rig {
     fn new() -> Self {
@@ -35,11 +33,10 @@ impl Rig {
             app,
             r: rr(0., 0., 1220., 770.),
             mods: Modifiers::NONE,
-            night: false,
         }
     }
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-        let (app, r, night) = (&mut self.app, self.r, self.night);
+        let (app, r) = (&mut self.app, self.r);
         self.ctx.run(
             RawInput {
                 screen_rect: Some(r),
@@ -49,9 +46,6 @@ impl Rig {
             },
             |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| app.board(ui, r, ctx));
-                if night {
-                    theme::remap_legacy(ctx);
-                }
             },
         )
     }
@@ -565,7 +559,6 @@ fn large_board_frame_times() {
     t.app.data.items = items;
     for night in [false, true] {
         theme::set_theme(if night { NIGHT } else { LIGHT });
-        t.night = night;
         for (name, z) in [("zoomed out", 0.28), ("100%", 1.)] {
             t.app.z = z;
             t.app.pan = Vec2::ZERO;
@@ -577,7 +570,6 @@ fn large_board_frame_times() {
     }
     // Panning and zooming change the camera every frame.
     theme::set_theme(LIGHT);
-    t.night = false;
     for (name, step) in [("panning", (vec2(7., 3.), 1.)), ("zooming", (Vec2::ZERO, 1.02))] {
         t.app.z = 0.28;
         t.app.pan = Vec2::ZERO;

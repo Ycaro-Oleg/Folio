@@ -1,8 +1,8 @@
 //! Design tokens, the active theme and the small drawing kit every module shares.
 //!
 //! Read colors through [`t()`], which returns the active [`Theme`] (Paper or Night paper).
-//! The legacy constants (`PAPER`, `CARD`, `INK`…) stay as aliases of the Paper palette so
-//! older code keeps compiling. Migrate raw painter calls to `t().surface`, `t().ink` and so on.
+//! Every module paints with these tokens (`t().surface`, `t().ink` and so on), so Night paper
+//! needs no recoloring pass.
 use super::*;
 use eframe::egui::epaint::Shadow;
 use std::cell::Cell;
@@ -30,7 +30,7 @@ pub struct Theme {
     pub faint: Color32,
     pub line: Color32,
     pub line_soft: Color32,
-    /// Opaque hover fill for rows on `surface` (kept for the legacy `HOVER`).
+    /// Opaque hover fill for rows on `surface`.
     pub hover: Color32,
     /// Translucent overlays for hover and press on any surface.
     pub tint_hover: Color32,
@@ -216,18 +216,6 @@ pub const AGENTS_NIGHT: Agents = Agents {
     ask: Color32::from_rgb(240, 152, 98),
     spark: Color32::from_rgb(236, 176, 74),
 };
-
-// Legacy aliases of the Paper palette. New code should read `t()` instead.
-#[allow(dead_code)]
-pub(crate) const PAPER: Color32 = LIGHT.paper;
-#[cfg(test)]
-pub(crate) const CARD: Color32 = LIGHT.surface;
-#[allow(dead_code)]
-pub(crate) const INK: Color32 = LIGHT.ink;
-#[allow(dead_code)]
-pub(crate) const SOFT: Color32 = LIGHT.muted;
-#[allow(dead_code)]
-pub(crate) const GREEN: Color32 = LIGHT.accent;
 
 /// Spacing scale.
 #[allow(dead_code)]
@@ -810,136 +798,16 @@ pub(crate) fn apply_visuals(ctx: &Context) {
     });
 }
 
-/// Paper colors that modules still painting with the legacy constants produce, paired with
-/// their Night paper counterparts. Includes the same colors as tinted by a disabled `Ui`
-/// (the board under a dialog), whose fade target is the active paper.
-///
-/// Migrated to `t()` (no longer need the remap): theme, chrome, palette, help, settings,
-/// welcome, toast, minimap, dialogs, library (sidebar, rows, menus, search, trash, canvas
-/// items, drag ghost), export (always Paper, by design) and the agent modules: terminal
-/// (its screen sits on `t().terminal`, dark in both themes), crew, relay, flow, agent,
-/// context and workspace (identity colors in `t().agents`). No module outside theme.rs
-/// reads the legacy aliases any more. Still listed as remapped, pending a check by their
-/// owners: canvas, tools (style panel), shapes and ink. Night captures of the board, ink,
-/// tools, connect, dialogs, picker and agents render identically with this pass switched
-/// off, so once those four are confirmed this table and `remap_legacy` can go.
-fn legacy_pairs() -> &'static [(Color32, Color32)] {
-    static PAIRS: OnceLock<Vec<(Color32, Color32)>> = OnceLock::new();
-    PAIRS.get_or_init(|| {
-        let (l, n) = (LIGHT, NIGHT);
-        let base = [
-            (l.paper, n.paper),
-            (l.surface, n.surface),
-            (l.raised, n.raised),
-            (l.sunken, n.sunken),
-            (l.ink, n.ink),
-            (l.muted, n.muted),
-            (l.faint, n.faint),
-            (l.line, n.line),
-            (l.line_soft, n.line_soft),
-            (l.hover, n.hover),
-            (l.accent, n.accent),
-            (l.accent_hover, n.accent_hover),
-            (l.accent_soft, n.accent_soft),
-            (l.danger, n.danger),
-            (l.warning, n.warning),
-            (l.success, n.success),
-            (l.info, n.info),
-            (l.note, n.note),
-        ];
-        let tint = eframe::egui::ecolor::tint_color_towards;
-        base.iter()
-            .copied()
-            .chain(base.iter().map(|&(a, b)| (tint(a, n.paper), tint(b, n.paper))))
-            .collect()
-    })
-}
-fn is_key(c: Color32) -> bool {
-    c.a() != 0 && c != Color32::PLACEHOLDER && legacy_pairs().iter().any(|(paper, _)| *paper == c)
-}
-fn night_color(c: &mut Color32) {
-    if c.a() == 0 || *c == Color32::PLACEHOLDER {
-        return;
-    }
-    if let Some(&(_, night)) = legacy_pairs().iter().find(|(paper, _)| paper == c) {
-        *c = night;
-    }
-}
-/// In Night paper, swaps legacy Paper colors painted this frame for their Night counterparts.
-/// This lets modules that still use `CARD`, `INK`, `LINE` and friends follow the theme without
-/// changes. Code that reads `t()` paints Night colors directly and is left untouched, so the
-/// pass becomes a no-op as modules migrate. Images keep their colors (white tint is not a token).
-pub(crate) fn remap_legacy(ctx: &Context) {
-    if !t().dark {
-        return;
-    }
-    let mut layers = vec![LayerId::background()];
-    ctx.memory(|m| layers.extend(m.layer_ids()));
-    ctx.graphics_mut(|g| {
-        for l in layers {
-            if let Some(list) = g.get_mut(l) {
-                let n = list.all_entries().len();
-                for i in 0..n {
-                    list.mutate_shape(eframe::egui::layers::ShapeIdx(i), |cs| {
-                        // Text needs a galley copy to recolor: only pay for it when it uses a key.
-                        if let Shape::Text(t) = &cs.shape {
-                            let hit = is_key(t.fallback_color)
-                                || t.override_text_color.is_some_and(is_key)
-                                || t.galley.job.sections.iter().any(|s| is_key(s.format.color));
-                            if !hit {
-                                return;
-                            }
-                        }
-                        // Meshes (ink) are shared with caches: copy one only when it uses a key.
-                        if let Shape::Mesh(m) = &cs.shape {
-                            let mut last = Color32::TRANSPARENT;
-                            if !m.vertices.iter().any(|v| v.color != last && {
-                                last = v.color;
-                                is_key(last)
-                            }) {
-                                return;
-                            }
-                        }
-                        eframe::egui::epaint::shape_transform::adjust_colors(&mut cs.shape, night_color)
-                    });
-                }
-            }
-        }
-    });
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn night_remap_is_exact_and_idempotent() {
-        let mut c = INK;
-        night_color(&mut c);
-        assert_eq!(c, NIGHT.ink);
-        let mut img = Color32::WHITE;
-        night_color(&mut img);
-        assert_eq!(img, Color32::WHITE, "image tints are never remapped");
-        // No Night color is itself a Paper key, so remapping migrated code changes nothing.
-        let n = NIGHT;
-        let tokens = [
-            n.paper, n.dot, n.surface, n.raised, n.sunken, n.ink, n.muted, n.faint, n.line,
-            n.line_soft, n.hover, n.tint_hover, n.tint_press, n.accent, n.accent_hover, n.accent_ink,
-            n.accent_soft, n.danger, n.danger_soft, n.danger_ink, n.warning, n.warning_soft, n.success,
-            n.success_soft, n.info, n.info_soft, n.note, n.sheet, n.sheet_ink, n.terminal, n.shadow,
-            n.veil,
-        ];
-        for night in tokens.into_iter().chain(legacy_pairs().iter().map(|p| p.1)) {
-            let mut again = night;
-            night_color(&mut again);
-            assert_eq!(again, night, "{night:?} would be remapped");
-        }
-    }
     /// WCAG 2.1 AA over the real token pairs both themes draw: 4.5:1 for text, 3:1 for
     /// icons, placeholders and other non-text marks (`faint`).
     #[test]
     fn tokens_meet_wcag_aa_in_both_themes() {
         assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.).abs() < 0.01);
-        assert!((contrast(INK, INK) - 1.).abs() < 1e-4);
+        assert!((contrast(LIGHT.ink, LIGHT.ink) - 1.).abs() < 1e-4);
         for th in [LIGHT, NIGHT] {
             let name = if th.dark { "Night" } else { "Paper" };
             let check = |what: &str, fg: Color32, bg: Color32, min: f32| {
@@ -981,9 +849,7 @@ mod tests {
         }
     }
     #[test]
-    fn legacy_aliases_follow_paper() {
-        assert_eq!(CARD, LIGHT.surface);
-        assert_eq!(GREEN, LIGHT.accent);
+    fn with_restores_the_theme() {
         assert_eq!(t(), LIGHT);
         let inside = with(NIGHT, || t().dark);
         assert!(inside);

@@ -210,7 +210,7 @@ impl App {
         p.rect(term, 8, th.terminal, Stroke::new(1.0_f32, if th.dark { th.line } else { th.terminal }), StrokeKind::Inside);
         p.line_segment(
             [term.left_top() + vec2(8., 14.), term.right_top() + vec2(-8., 14.)],
-            (1.5, workspace::TINT[0].gamma_multiply(1.6)),
+            (1.5, workspace::tint(0).gamma_multiply(1.6)),
         );
         // Terminal lines are light on the dark pane in both themes.
         let text = mix(th.terminal, Color32::WHITE, 0.55);
