@@ -5,10 +5,17 @@ mod dialogs;
 mod model;
 mod theme;
 mod agent;
+#[cfg(test)]
+mod board_tests;
 mod clipboard;
 mod context;
+mod history;
+mod ink;
 mod library;
+mod selection;
+mod shapes;
 mod terminal;
+mod tools;
 mod workspace;
 use context::{fit_image, IMAGE};
 use eframe::egui::*;
@@ -55,6 +62,8 @@ struct App {
     frames: u32,
     pending: Option<(u64, f64)>,
     _lock: Option<fs::File>,
+    /// Board editor state: selection, gestures, styles, undo history, camera glide.
+    ed: selection::Editor,
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -276,6 +285,7 @@ fn main() -> eframe::Result {
                 frames: 0,
                 pending: None,
                 _lock: lock,
+                ed: Default::default(),
             };
             if changed {
                 app.save_board();
@@ -339,11 +349,32 @@ mod test {
     fn linked_pixels() {
         let mut a = Item::new(1, SKETCH, 0., 0., String::new());
         assert!(a.image().is_err());
+        // Saved before styles existed: the default graphite pen.
         a.lines.push(vec![[10., 10.], [90., 90.]]);
+        let red = Pen {
+            color: 1,
+            size: 2,
+            marker: false,
+        };
+        a.push_stroke(vec![[150., 20.], [300., 20.]], red);
+        let ochre = Pen {
+            color: 2,
+            size: 1,
+            marker: true,
+        };
+        a.push_stroke(vec![[150., 120.], [300., 120.]], ochre);
         let pix = tiny_skia::Pixmap::decode_png(&a.image().unwrap()).unwrap();
         assert_eq!(pix.width(), 930);
-        assert_eq!(pix.pixel(32, 32).unwrap().red(), 51);
-        assert_eq!(pix.pixel(280, 160).unwrap().red(), 255);
+        let at = |x, y| pix.pixel(x, y).unwrap();
+        assert_eq!(at(100, 100).red(), 51, "middle of the graphite stroke");
+        assert_eq!((at(450, 40).red(), at(450, 40).green()), (196, 66), "vermilion ink");
+        assert_eq!(at(280, 160).red(), 255, "paper");
+        // Tapered start: the edge row that is inked mid-stroke is still paper near the start.
+        assert!(at(450, 35).green() < 120);
+        assert!(at(304, 35).green() > 240);
+        // Highlighter: a translucent ochre wash over the paper.
+        let h = at(450, 240);
+        assert!(h.red() > 240 && (200..245).contains(&h.green()) && (100..215).contains(&h.blue()));
     }
 }
 #[cfg(test)]
@@ -383,6 +414,7 @@ fn canvas_workflow() {
         frames: 0,
         pending: None,
         _lock: None,
+        ed: Default::default(),
     };
     app.data.init();
     app.data.library.hidden = true;
@@ -447,6 +479,10 @@ fn canvas_workflow() {
     assert_eq!(app.chosen, 3);
     click(&mut app, pos2(824., 132.), pos2(824., 132.));
     assert!(app.terms.contains_key(&3), "{}", app.notice);
+    // Adding an item glides the camera to fit; let the 220 ms glide finish.
+    for _ in 0..20 {
+        frame(&mut app, vec![]);
+    }
     let o = app.find(3);
     let corner =
         r.center() - vec2(0., 14.) + app.pan + vec2(o.x + o.w, o.y + o.h) * app.z - vec2(10., 10.);

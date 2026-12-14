@@ -7,17 +7,20 @@ impl Item {
             NOTE => "Note",
             SKETCH => "Sketch",
             IMAGE => "Image",
+            DRAWING => "Drawing",
+            TEXT => "Text",
+            k if k >= RECT => "Shape",
             3 => "Terminal",
             _ => "Agent",
         }
     }
     pub fn caption(&self) -> String {
         let name = match self.kind {
-            NOTE => self.body.lines().next().unwrap_or_default(),
+            NOTE | TEXT | RECT | ELLIPSE | ARROW => self.body.lines().next().unwrap_or_default(),
             IMAGE => &self.body,
             _ => self.name(),
         };
-        if name.trim().is_empty() || self.kind == SKETCH {
+        if name.trim().is_empty() || self.kind == SKETCH || self.kind == DRAWING {
             format!("{} {}", self.category(), self.id)
         } else {
             name.to_string()
@@ -251,7 +254,12 @@ impl App {
             let mut entry = serde_json::json!({"id":id,"type":item.category()});
             match item.kind {
                 NOTE => entry["text"] = item.body.clone().into(),
-                IMAGE | SKETCH => {
+                // Shapes, arrows and text labels travel as their label text.
+                k if k >= RECT && k != DRAWING => {
+                    entry["shape"] = item.name().to_lowercase().into();
+                    entry["text"] = item.body.clone().into();
+                }
+                IMAGE | SKETCH | DRAWING => {
                     let (file, bytes) = if item.kind == IMAGE {
                         let bytes =
                             fs::read(item.asset()).map_err(|_| format!("Missing image {id}"))?;
@@ -359,7 +367,10 @@ impl App {
                                     .color(GREEN),
                             );
                             match o.kind {
-                                SKETCH | IMAGE => {
+                                k if k >= RECT && k != DRAWING => {
+                                    ui.label(format!("{}  ·  {}", o.name(), o.body));
+                                }
+                                SKETCH | IMAGE | DRAWING => {
                                     let (_, r) = ui.allocate_space(vec2(390., 116.));
                                     if o.kind == IMAGE {
                                         if let Some(t) = self.lib.images.get(&id) {
@@ -368,7 +379,7 @@ impl App {
                                             ui.label("Missing image");
                                         }
                                     } else {
-                                        let z = (r.width() / o.w).min(r.height() / (o.h - 38.));
+                                        let z = (r.width() / o.w).min(r.height() / (o.h - o.ink_origin().y));
                                         sketch(ui.painter(), o, r, z);
                                         if o.lines.is_empty() {
                                             ui.label(

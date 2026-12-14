@@ -375,6 +375,7 @@ impl App {
                                 NOTE => ("sticky-note", Color32::from_rgb(252, 228, 150)),
                                 SKETCH => ("notebook-pen", HOVER),
                                 IMAGE => ("image", HOVER),
+                                k if k >= RECT => (model::glyph(k), HOVER),
                                 _ => ("square-terminal", Color32::from_rgb(214, 230, 213)),
                             };
                             p.rect_filled(tile, 8, bg);

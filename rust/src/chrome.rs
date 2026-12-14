@@ -3,7 +3,8 @@ impl App {
     /// The floating tool dock at the bottom of the board.
     pub(crate) fn dock_rect(&self, r: Rect) -> Rect {
         let view = self.viewport(r);
-        Rect::from_center_size(pos2(view.center().x, r.bottom() - 53.), vec2(436., 56.))
+        let w = 128. + 44. * crate::tools::DOCK.len() as f32;
+        Rect::from_center_size(pos2(view.center().x, r.bottom() - 53.), vec2(w, 56.))
     }
     /// Top bar, zoom control, tool dock, undo banner and notices, drawn over the board.
     pub(crate) fn chrome(&mut self, ui: &mut Ui, r: Rect, ctx: &Context) {
@@ -89,18 +90,8 @@ impl App {
             self.z = (self.z * 1.12).min(2.)
         }
         surface(&p, dock, 28, CARD, LINE);
-        for (idx, (ic, tip)) in [
-            ("mouse-pointer-2", "Move by title bar"),
-            ("pencil", "Draw on a sketch"),
-            ("link-2", "Link two items · repeat to remove"),
-            ("notebook-pen", "New sketch"),
-            ("sticky-note", "New note"),
-            ("image-plus", "Import screenshots"),
-            ("expand", "Fit canvas"),
-        ]
-        .iter()
-        .enumerate()
-        {
+        // Tools and actions live in tools.rs (DOCK); Fit is the zoom pill's percentage and Shift+1.
+        for (idx, (ic, tip, on)) in self.dock_items().into_iter().enumerate() {
             if btn(
                 ui,
                 rr(
@@ -112,28 +103,9 @@ impl App {
                 ic,
                 "",
                 tip,
-                idx == self.tool,
+                on,
             ) {
-                self.reset();
-                match idx {
-                    0..=2 => {
-                        self.tool = idx;
-                        if idx == 2 {
-                            self.notice = "Choose two items · repeat a pair to unlink".into()
-                        }
-                        if idx == 1 {
-                            self.notice = "Draw inside a sketch sheet".into()
-                        }
-                    }
-                    3 => {
-                        let _ = self.add(SKETCH, ctx);
-                    }
-                    4 => {
-                        let _ = self.add(NOTE, ctx);
-                    }
-                    5 => self.pick(ctx),
-                    _ => self.fit(r),
-                }
+                self.dock_press(idx, ctx);
             }
         }
         if btn(
