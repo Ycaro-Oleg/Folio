@@ -752,6 +752,18 @@ mod tests {
     }
 
     #[test]
+    fn single_instance_lock() {
+        let dir = scratch("lock");
+        let path = dir.join("library.json");
+        let first = open(&path).unwrap_or_else(|_| panic!("first open"));
+        assert!(first.save, "a new library is written on the first save");
+        assert!(matches!(open(&path), Err(Refusal::Running)));
+        drop(first);
+        assert!(open(&path).is_ok(), "the lock is released when the window closes");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn autosave_waits_then_writes_in_background() {
         let dir = scratch("autosave");
         let ctx = Context::default();
