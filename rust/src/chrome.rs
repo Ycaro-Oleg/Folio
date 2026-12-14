@@ -178,6 +178,7 @@ impl App {
         let dark = self.ux.prefs.dark;
         if Btn::new("", "")
             .tip(if dark { "Switch to Paper" } else { "Switch to Night paper" })
+            .hint("Also in Settings and Ctrl+K")
             .radius(11)
             .id("theme-toggle")
             .show(ui, mode)
