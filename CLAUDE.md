@@ -1,4 +1,12 @@
-Read HANDOFF.md before editing. This is a local Windows desktop whiteboard inspired by tldraw and Miro. Work in U:\Personal TLDRAW. Never assume access to another agent's chat.
-Check git status --short, git diff and untracked files first. Preserve unfinished work. Claim one task in HANDOFF.md with owner, affected files, acceptance test and next action BEFORE editing. Checkpoint after each working slice and before stopping. Record actual test results, blockers and the next command. If interrupted, compare the checkpoint with disk and rerun checks. Coordinate before editing a file owned by another active agent.
-Keep build products and private user boards outside Git. Do not copy credentials, private agent histories or entire home directories. Share only explicitly linked content. No publishing or paid agent calls without consent.
-Read DESIGN.md. UI/UX quality, smooth drawing, animated interactions and clear agent roles are explicit owner requirements. Verify visually and document unfinished design work.
+# Folio
+
+AGENTS.md is the single source for working rules, the module map, checks, capture modes and worktree rules; it is imported below. DESIGN.md holds the owner's design requirements.
+
+The rules that matter most:
+- Check `git status --short`, `git diff` and untracked files first, and preserve unfinished work.
+- No publishing, pushing, releases or paid agent calls without the owner's consent. Never send a real prompt to a paid model from tests or captures.
+- The repository is public: keep `data/`, `build/`, `dist/`, credentials, real boards, user names, home paths and the owner's other project names out of Git.
+- Run the tests (`rust\cargo.ps1 test --release --locked`) and look at the capture modes for anything you change in the UI.
+- Before `git worktree remove`, delete the worktree's `build\` junctions with `cmd /c rmdir`: git follows junctions and deletes their targets.
+
+@AGENTS.md
