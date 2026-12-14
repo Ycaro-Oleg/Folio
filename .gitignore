@@ -2,6 +2,6 @@ build/
 data/
 *.log
 .env
-
 Launch.cmd
 rust/target/
+.worktrees/

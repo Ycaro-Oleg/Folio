@@ -18,7 +18,7 @@ pub struct Bridge {
 }
 impl Bridge {
     pub fn new(ctx: Context, linux: bool, enabled: bool) -> Result<Self> {
-        let dir = Path::new(ROOT)
+        let dir = Path::new(crate::terminal::root())
             .join("data/live")
             .join(format!("{:032x}", rand::random::<u128>()));
         fs::create_dir_all(&dir).map_err(err)?;
@@ -49,7 +49,7 @@ impl Bridge {
     pub fn paths(&self, linux: bool) -> (String, String, String) {
         let base = self.dir.to_string_lossy().replace('\\', "/");
         let path = if linux {
-            base.replacen("U:", "/mnt/u", 1)
+            crate::terminal::wsl_mount(&base)
         } else {
             base
         };
@@ -57,7 +57,7 @@ impl Bridge {
             if linux {
                 "node".to_string()
             } else {
-                format!("{ROOT}/build/runtime/node_modules/node-win-x64/bin/node.exe")
+                format!("{}/build/runtime/node_modules/node-win-x64/bin/node.exe", crate::terminal::root())
             },
             format!("{path}/folio.mjs"),
             format!("{path}/server.json"),

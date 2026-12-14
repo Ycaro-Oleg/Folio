@@ -24,7 +24,7 @@ impl Item {
         }
     }
     pub fn asset(&self) -> PathBuf {
-        Path::new(ROOT)
+        Path::new(crate::terminal::root())
             .join("data/images")
             .join(format!("{}.png", self.id))
     }

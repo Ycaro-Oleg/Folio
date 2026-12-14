@@ -88,7 +88,7 @@ impl App {
             {
                 return Err("Project already exists in this folder".into());
             }
-            let path = format!("{ROOT}/data/Projects/board-{}", self.data.next);
+            let path = format!("{}/data/Projects/board-{}", crate::terminal::root(), self.data.next);
             self.data.next += 1;
             fs::create_dir_all(&path).map_err(|e| e.to_string())?;
             let i = l.others.len();

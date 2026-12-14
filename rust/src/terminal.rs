@@ -7,11 +7,47 @@ use std::{
     thread,
 };
 pub const NAMES: [&str; 4] = ["Claude", "Codex", "Gemini", "PowerShell"];
-pub const ROOT: &str = "U:/Personal TLDRAW";
+/// Folio's home folder: data/, build/ runtimes and captures live under it.
+/// FOLIO_HOME wins. A copy under <repo>/build or a cargo target uses the source checkout.
+/// Any other installed copy keeps its data in %LOCALAPPDATA%/Folio.
+/// Maps a Windows drive path such as U:/x to its default WSL mount /mnt/u/x.
+pub fn wsl_mount(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        format!("/mnt/{}{}", (b[0] as char).to_ascii_lowercase(), &p[2..])
+    } else {
+        p
+    }
+}
+pub fn root() -> &'static str {
+    static R: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    R.get_or_init(|| {
+        let norm = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        if let Some(h) = std::env::var_os("FOLIO_HOME").filter(|h| !h.is_empty()) {
+            return norm(Path::new(&h));
+        }
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        if cfg!(test) {
+            return norm(&source);
+        }
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            if dir.file_name().is_some_and(|n| n == "build") && dir.parent().is_some_and(|p| p.join("rust").is_dir()) {
+                return norm(dir.parent().unwrap());
+            }
+            if dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("target")) && source.is_dir() {
+                return norm(&source);
+            }
+        }
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Folio");
+        let _ = std::fs::create_dir_all(&local);
+        norm(&local)
+    })
+}
 fn command(k: usize) -> (PathBuf, Vec<PathBuf>) {
     let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
     let app = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-    let root = Path::new(ROOT);
+    let root = Path::new(crate::terminal::root());
     match k{
   0=>(home.join(".local/bin/claude.exe"),vec![]),
   1=>(app.join("npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),vec![]),
@@ -77,10 +113,18 @@ impl Terminal {
                     args.extend(["-ic".into(), startup.into()]);
                 }
             } else {
+                let pinned = |name: &str| {
+                    let local = Path::new(root()).join("build/linux-agents/node_modules/.bin").join(name);
+                    if local.exists() {
+                        wsl_mount(&local.to_string_lossy())
+                    } else {
+                        name.to_string()
+                    }
+                };
                 let bin = match k {
-                    0 => "claude",
-                    1 => "/mnt/u/Personal TLDRAW/build/linux-agents/node_modules/.bin/codex",
-                    _ => "/mnt/u/Personal TLDRAW/build/linux-agents/node_modules/.bin/gemini",
+                    0 => "claude".to_string(),
+                    1 => pinned("codex"),
+                    _ => pinned("gemini"),
                 };
                 args.extend([
                     "-ic".into(),
@@ -125,7 +169,7 @@ impl Terminal {
             }
         }
         cmd.cwd(if linux.is_some() {
-            Path::new(ROOT)
+            Path::new(crate::terminal::root())
         } else {
             folder
         });
@@ -401,7 +445,7 @@ mod tests {
     #[test]
     fn pty() {
         for k in [3, 0, 1, 2] {
-            let mut t = Terminal::spawn(k, Path::new(ROOT), Context::default(), k != 3).unwrap();
+            let mut t = Terminal::spawn(k, Path::new(crate::terminal::root()), Context::default(), k != 3).unwrap();
             t.resize(28, 94);
             if k == 3 {
                 t.send(b"Write-Output (41+1); exit\r").unwrap();
@@ -424,7 +468,7 @@ mod tests {
 #[test]
 fn interactive_startup_no_prompt() {
     for k in 0..3 {
-        let path = Path::new(ROOT).join("build/terminal-qa");
+        let path = Path::new(crate::terminal::root()).join("build/terminal-qa");
         std::fs::create_dir_all(&path).unwrap();
         let mut t = Terminal::spawn(k, &path, Context::default(), false).unwrap();
         t.resize(27, 88);
@@ -451,7 +495,10 @@ impl Terminal {
 #[test]
 #[ignore = "Requires the local WSL checkout"]
 fn ubuntu_workspace() {
-    let target = crate::workspace::unc("Ubuntu-24.04", "/home/ycaro/globetrot");
+    // FOLIO_WSL_PROJECT="Distro:/abs/linux/repo" names a local checkout with CLAUDE.md and AGENTS.md.
+    let spec = std::env::var("FOLIO_WSL_PROJECT").expect("set FOLIO_WSL_PROJECT=Distro:/path");
+    let (distro, linux) = spec.split_once(':').unwrap();
+    let target = crate::workspace::unc(distro, linux);
     let folder = Path::new(&target);
     assert!(folder.join("CLAUDE.md").is_file() && folder.join("AGENTS.md").is_file());
     for k in [3, 0, 1, 2] {
@@ -482,7 +529,7 @@ fn ubuntu_workspace() {
         );
         assert!(t.child.try_wait().unwrap().unwrap().success());
         if k == 3 {
-            assert!(txt.matches("/home/ycaro/globetrot").count() >= 2 && txt.contains("main"));
+            assert!(txt.matches(linux).count() >= 2 && txt.contains("main"));
         } else {
             assert!(txt.contains('.'))
         }
