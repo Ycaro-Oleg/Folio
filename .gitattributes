@@ -1,0 +1,13 @@
+# Normalize text to LF in the repository; Windows checkouts get CRLF where configured.
+* text=auto
+*.rs text
+*.toml text
+*.md text
+*.json text
+*.mjs text
+*.ps1 text eol=crlf
+*.yml text
+*.png binary
+*.ico binary
+*.ttf binary
+*.lock text
