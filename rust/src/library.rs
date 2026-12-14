@@ -671,6 +671,7 @@ pub fn heading(o: &Item) -> String {
         Kind::Sketch => "Sketch",
         Kind::Note => "Note",
         Kind::Image => "Image",
+        _ if (RECT..=DRAWING).contains(&o.kind) => o.name(),
         _ => "Item",
     }
     .into()
@@ -2080,7 +2081,7 @@ impl App {
                         if let Some(t) = self.lib.images.get(&o.id) {
                             fit_image(p, t, tile.shrink(1.))
                         } else {
-                            icon(p, tile.center(), kind.glyph(), 16., GREEN)
+                            icon(p, tile.center(), if kind == Kind::Other { model::glyph(o.kind) } else { kind.glyph() }, 16., GREEN)
                         }
                         let live = self.terms.get(&o.id).is_some_and(|t| !t.ended);
                         let reserve = if kind == Kind::Agent { 40. } else { 6. };
@@ -2093,9 +2094,6 @@ impl App {
                             .filter(|&&(a, b)| a == o.id || b == o.id)
                             .count();
                         let mut tag = o.category().to_string();
-                        if kind == Kind::Other {
-                            tag = "Item".into();
-                        }
                         if kind == Kind::Sketch {
                             tag.push_str(&match o.lines.len() {
                                 0 => "  ·  empty".to_string(),
