@@ -1,14 +1,12 @@
-# Release build for this machine's local toolchain. Copies the app to build/Folio Canvas.exe.
-# Set FOLIO_TARGET to build into a separate target directory (required for parallel worktrees).
+# Release build for development. Copies the app to build/Folio Canvas.exe, where capture modes
+# write their PNGs. Toolchain and target directory come from toolchain.ps1 (FOLIO_TARGET sets a
+# separate target directory, required for parallel worktrees). For a distributable zip use
+# release.ps1 instead.
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot/..
-if (!(Test-Path U:\FolioBuild)) { New-Item -ItemType Junction -Path U:\FolioBuild -Target "$PWD\build\rust" | Out-Null }
-$env:CARGO_HOME = "U:\FolioBuild\cargo"; $env:RUSTUP_HOME = "U:\FolioBuild\rustup"; $env:TEMP = $env:TMP = "U:\FolioBuild"
-$env:Path = "U:\FolioToolchain\mingw64\bin;$env:CARGO_HOME\bin;$env:Path"
-$env:CARGO_TARGET_DIR = if ($env:FOLIO_TARGET) { $env:FOLIO_TARGET } else { 'U:\FolioBuild\target' }
-New-Item -ItemType Directory -Force -Path build | Out-Null
-Set-Location rust
+. "$PSScriptRoot\toolchain.ps1"
+New-Item -ItemType Directory -Force -Path "$repo\build" | Out-Null
+Set-Location $PSScriptRoot
 $ErrorActionPreference = 'Continue'
 cargo build --release --locked 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE) { throw "Build failed" }
-Copy-Item "$env:CARGO_TARGET_DIR/release/folio-studio.exe" "../build/Folio Canvas.exe" -Force
+Copy-Item "$env:CARGO_TARGET_DIR\release\folio-studio.exe" "$repo\build\Folio Canvas.exe" -Force
