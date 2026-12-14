@@ -2,9 +2,10 @@
 //! crash recovery and the single-instance lock.
 //!
 //! library.json holds the whole [`Book`] plus a top-level `"version"`. Files without it are
-//! format 1 (everything before V2.0). Saves are debounced: the UI thread serializes once the
-//! board has been quiet for a moment and a background thread does the disk work (temp file,
-//! flush, rename, then an optional backup copy in data/backups).
+//! format 1 (everything before V2.0). Saves are debounced: once the board has been quiet for a
+//! moment the UI thread takes a [`snapshot`] of the book (a plain memory copy) and a background
+//! thread serializes it and does the disk work (temp file, flush, rename, then an optional
+//! backup copy in data/backups). JSON encoding never runs inside a frame.
 use super::*;
 use serde_json::Value;
 use std::{
@@ -175,6 +176,19 @@ pub fn encode(book: &Book) -> Vec<u8> {
     let mut out = format!("{{\"version\":{VERSION},").into_bytes();
     out.extend_from_slice(&body[1..]);
     out
+}
+
+/// Everything [`encode`] writes, copied for the save thread. Cloning only copies memory
+/// (no number formatting or escaping), so a frame that starts a save stays short even for a
+/// large library. Listing every field makes a new `Book` field a compile error here.
+fn snapshot(b: &Book) -> Book {
+    Book {
+        library: b.library.clone(),
+        items: b.items.clone(),
+        links: b.links.clone(),
+        next: b.next,
+        folder: b.folder.clone(),
+    }
 }
 
 pub fn backup_dir(library: &Path) -> PathBuf {
@@ -401,7 +415,8 @@ pub fn refuse(why: Refusal) {
         .show();
     if matches!(why, Refusal::Running) {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let title: Vec<u16> = "Folio Canvas".encode_utf16().chain([0]).collect();
+        // The window title set in main().
+        let title: Vec<u16> = "Folio".encode_utf16().chain([0]).collect();
         // Plain Win32 calls on a window handle owned by another process; no memory is shared.
         unsafe {
             let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
@@ -423,7 +438,8 @@ enum Copy {
 }
 
 struct Job {
-    bytes: Vec<u8>,
+    /// Serialized on the save thread.
+    book: Box<Book>,
     path: PathBuf,
     copy: Copy,
 }
@@ -504,9 +520,10 @@ impl Store {
 }
 
 fn run(job: &Job) -> Result<(), String> {
-    write_atomic(&job.path, &job.bytes).map_err(|e| e.to_string())?;
+    let bytes = encode(&job.book);
+    write_atomic(&job.path, &bytes).map_err(|e| e.to_string())?;
     if job.copy != Copy::None {
-        backup(&backup_dir(&job.path), &job.bytes, now(), job.copy == Copy::Exit)
+        backup(&backup_dir(&job.path), &bytes, now(), job.copy == Copy::Exit)
             .map_err(|e| format!("backup: {e}"))?;
     }
     Ok(())
@@ -549,9 +566,8 @@ impl App {
             return;
         }
         self.lib.store.pending = false;
-        let bytes = encode(&self.data);
         self.lib.store.send(Job {
-            bytes,
+            book: Box::new(snapshot(&self.data)),
             path: self.path.clone(),
             copy: Copy::Rolling,
         });
@@ -571,9 +587,8 @@ impl App {
             self.lib.store.pending = false;
             return;
         }
-        let bytes = encode(&self.data);
         self.lib.store.send(Job {
-            bytes,
+            book: Box::new(snapshot(&self.data)),
             path: self.path.clone(),
             copy,
         });
@@ -808,6 +823,83 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(names[0].ends_with("-exit.json"), "{names:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A heavy library: 40 projects of 160 items. Half are sketches and drawings with four
+    /// 120-point strokes each (about 1.5 million points, roughly 30 MB of JSON).
+    fn large_book() -> Book {
+        let items = |base: u64| -> Vec<Item> {
+            (0..160u64)
+                .map(|i| {
+                    let kind = [SKETCH, NOTE, DRAWING, RECT][i as usize % 4];
+                    let mut o = Item::new(base + i, kind, i as f32 * 13.7, i as f32 * -7.3, "C:/work/board".into());
+                    if kind == SKETCH || kind == DRAWING {
+                        for s in 0..4 {
+                            let line = (0..120)
+                                .map(|p| [p as f32 * 1.37 + s as f32, (p as f32 * 0.21).sin() * 40.17])
+                                .collect();
+                            o.push_stroke(line, Pen::default());
+                        }
+                    } else {
+                        o.body = "Keep the navigation bar identical across both layouts. ".repeat(3);
+                    }
+                    o
+                })
+                .collect()
+        };
+        let mut book = Book::default();
+        book.init();
+        book.items = items(100_000);
+        for n in 0..39u64 {
+            let mut page = library::Page::default();
+            page.project = format!("Project {n}");
+            page.items = items(n * 1000);
+            page.links = (0..100).map(|i| (n * 1000 + i, n * 1000 + i + 1)).collect();
+            book.library.others.push(page);
+        }
+        book
+    }
+
+    /// The frame that starts a save pays for a memory snapshot, not for JSON encoding,
+    /// and the save thread still writes exactly what `encode` produces.
+    #[test]
+    fn large_library_saves_off_the_ui_thread() {
+        use std::time::Instant;
+        let dir = scratch("large");
+        let ctx = Context::default();
+        let mut app = App::headless(&ctx, dir.join("library.json"));
+        app.data = large_book();
+        let fastest = |f: &mut dyn FnMut()| {
+            (0..3)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let mut size = 0;
+        let inline = fastest(&mut || size = encode(&app.data).len());
+        let copy = fastest(&mut || drop(snapshot(&app.data)));
+        let frame = |app: &mut App, t: f64| {
+            let start = Instant::now();
+            let _ = ctx.run(RawInput { time: Some(t), ..Default::default() }, |ctx| app.autosave(ctx));
+            start.elapsed()
+        };
+        app.dirty = true;
+        frame(&mut app, 1.0);
+        let save = frame(&mut app, 5.5);
+        assert!(!app.lib.store.pending, "handed to the save thread");
+        println!(
+            "library {:.1} MB: encoding in the frame {inline:?}, snapshot {copy:?}, frame that starts the save {save:?}",
+            size as f64 / 1e6
+        );
+        assert!(app.lib.store.poll(true).is_none());
+        // The save frame stamped the project's edit time first; the file holds that state.
+        assert!(fs::read(&app.path).unwrap() == encode(&app.data), "the save thread writes the encoded library");
+        assert!(save * 2 < inline, "starting a save ({save:?}) should cost far less than encoding ({inline:?})");
         fs::remove_dir_all(dir).unwrap();
     }
 }

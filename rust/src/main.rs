@@ -14,6 +14,7 @@ mod export;
 mod flow;
 mod help;
 mod history;
+mod icon;
 mod ink;
 mod library;
 mod minimap;
@@ -180,6 +181,8 @@ impl eframe::App for App {
             }
             for event in ctx.input(|i| i.events.clone()) {
                 if let Event::Screenshot { image, .. } = event {
+                    // A fresh FOLIO_HOME (or an installed copy) has no build folder yet.
+                    let _ = fs::create_dir_all(format!("{}/build", crate::terminal::root()));
                     let mut enc = png::Encoder::new(
                         fs::File::create(format!(
                             "{}/build/{}.png",
@@ -269,12 +272,19 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_title("Folio")
+            .with_icon(IconData {
+                rgba: icon::rgba(256),
+                width: 256,
+                height: 256,
+            })
             .with_inner_size(if narrow || shot == "narrow" || shot.ends_with("-narrow") { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
     eframe::run_native(
-        "Folio Canvas",
+        // Window title; storage::refuse finds the open window by it.
+        "Folio",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
@@ -400,6 +410,8 @@ fn main() -> eframe::Result {
                 app.data.library.right = app.shot == "bundle";
                 app.data.library.project = "Navigation study".into();
                 app.data.items.clear();
+                // A sample project folder, so captures never show where Folio runs from.
+                app.data.folder = "C:/Projects/navigation-study".into();
                 let folder = app.data.folder.clone();
                 let mut note = Item::new(1, NOTE, -610., -72., folder.clone());
                 note.body="Keep the same navigation bar across both layouts. Match the spacing in the first reference.".into();
@@ -645,10 +657,20 @@ fn canvas_workflow() {
         r.center() - vec2(0., 14.) + app.pan + vec2(o.x + o.w, o.y + o.h) * app.z - vec2(10., 10.);
     click(&mut app, corner, corner - vec2(66., 34.));
     assert!(app.find(3).w < 550.);
+    // PowerShell starts slowly on busy machines and CI runners, and PSReadLine keeps keys typed
+    // before a command runs for the next prompt, so wait for each step instead of sleeping.
+    let wait_for = |t: &Terminal, text: &str| {
+        let waited = std::time::Instant::now();
+        while !t.contains(text) && waited.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
     let t = &app.terms[&3];
-    t.send(b"$s=Read-Host; if($s.Contains('folio-sketch-')){Write-Output (70+11+1000)}\r")
+    wait_for(t, "PS ");
+    // 4417 is printed once Read-Host is about to read (the echoed command shows only the sum).
+    t.send(b"Write-Host (4000+417); $s=Read-Host; if($s.Contains('folio-sketch-')){Write-Output (70+11+1000)}\r")
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(900));
+    wait_for(t, "4417");
     // Substitute only the provider selector in this isolated test. PowerShell reads text without executing it.
     app.data.items.iter_mut().find(|v| v.id == 3).unwrap().kind = 1;
     app.choose_link(1);
@@ -660,8 +682,8 @@ fn canvas_workflow() {
     assert_eq!(app.crew.flows.len(), 1);
     std::thread::sleep(std::time::Duration::from_millis(400));
     app.terms[&3].send(b"\r").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(550));
-    assert!(app.terms[&3].contains("1081"));
+    wait_for(&app.terms[&3], "1081");
+    assert!(app.terms[&3].contains("1081"), "{}", app.terms[&3].visible_text());
     assert!(app.data.links.contains(&(1, 3)));
     app.save_board();
     let restored: Book = serde_json::from_slice(&fs::read(&app.path).unwrap()).unwrap();
