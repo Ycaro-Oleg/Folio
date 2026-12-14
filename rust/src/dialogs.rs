@@ -5,6 +5,11 @@ impl App {
             self.setup_modal(ctx, r);
             return;
         }
+        if d == Dialog::Quit {
+            // Lists live sessions and stops them gracefully (agents feature, crew.rs).
+            self.quit_modal(ctx, r);
+            return;
+        }
         let size = vec2(
             472.,
             match d {

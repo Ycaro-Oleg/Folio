@@ -18,7 +18,7 @@ rfd = "0.15"
 base64 = "0.22"
 rand = "0.9"
 raw-window-handle = "0.6"
-windows-sys = { version="0.61.2", features=["Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_DataExchange"] }
+windows-sys = { version="0.61.2", features=["Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_DataExchange","Win32_System_SystemInformation"] }
 [profile.release]
 strip = true
 opt-level = 2

@@ -275,97 +275,30 @@ impl App {
                 self.focus = Some(id);
                 raise = Some(id)
             }
-            icon(
-                &cp,
-                head.left_center() + vec2(21. * z, 0.),
-                if term {
-                    "square-terminal"
-                } else if o.kind == IMAGE {
-                    "image"
-                } else if note {
-                    "sticky-note"
-                } else {
-                    "notebook-pen"
-                },
-                17. * z,
-                INK,
-            );
-            text(
-                &cp,
-                head.left_center() + vec2(39. * z, 0.),
-                &short(o.name(), 12),
-                15. * z,
-                INK,
-                true,
-            );
             if term {
-                let live = self.terms.get(&id).is_some_and(|t| !t.ended);
-                if live && self.tool != 2 {
-                    if let Some(bridge) = self.terms.get_mut(&id).and_then(|t| t.bridge.as_mut()) {
-                        let toggle = Rect::from_center_size(
-                            head.right_center() - vec2(53. * z, 0.),
-                            vec2(32. * z, 29. * z),
-                        );
-                        if btn(
-                            ui,
-                            toggle,
-                            "panels-top-left",
-                            "",
-                            if bridge.enabled {
-                                "Pause canvas access"
-                            } else {
-                                "Allow this agent to read and edit this board"
-                            },
-                            bridge.enabled,
-                        ) {
-                            bridge.enabled = !bridge.enabled;
-                            self.notice = if bridge.enabled {
-                                "Canvas access on · ask the agent to use Folio canvas"
-                            } else {
-                                "Canvas access paused"
-                            }
-                            .into();
-                        }
-                    }
-                }
-                let tint = workspace::TINT[o.tint.min(4)];
-                cp.line_segment(
-                    [
-                        head.left_bottom() + vec2(4., -1.),
-                        head.right_bottom() - vec2(4., 1.),
-                    ],
-                    (2., tint),
+                // Provider, role, live status, handoffs and canvas access (agents feature).
+                crew::header(ui, &cp, o, head, z, self.terms.get_mut(&id), &mut self.crew, &mut self.notice, self.tool != 2, 40. * z);
+            } else {
+                icon(
+                    &cp,
+                    head.left_center() + vec2(21. * z, 0.),
+                    if o.kind == IMAGE {
+                        "image"
+                    } else if note {
+                        "sticky-note"
+                    } else {
+                        "notebook-pen"
+                    },
+                    17. * z,
+                    INK,
                 );
-                if live && o.monitor && self.terms[&id].active() {
-                    cp.circle_filled(head.right_center() - vec2(79. * z, 0.), 4., tint);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(320));
-                }
-                let title = if live {
-                    Path::new(&o.folder)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string()
-                } else {
-                    "Stopped".into()
-                };
                 text(
                     &cp,
-                    head.left_center() + vec2(137. * z, 0.),
-                    &short(
-                        &format!(
-                            "{}  /  {title}",
-                            if workspace::split(&o.folder).is_some() {
-                                "WSL"
-                            } else {
-                                "Local"
-                            }
-                        ),
-                        ((o.w - 205.) / 7.) as usize,
-                    ),
-                    12. * z,
-                    SOFT,
-                    false,
+                    head.left_center() + vec2(39. * z, 0.),
+                    &short(o.name(), 12),
+                    15. * z,
+                    INK,
+                    true,
                 );
             }
             if o.kind == IMAGE {
@@ -438,42 +371,16 @@ impl App {
                     self.focus = None;
                 }
             } else if term {
-                let screen = body;
-                let content = ui
-                    .interact(
-                        screen.intersect(work),
-                        Id::new(("term", id)),
-                        Sense::click(),
-                    )
-                    .on_hover_cursor(CursorIcon::Text);
-                if content.clicked() {
+                // Live session view with selection, scrollback and the restart overlay.
+                let wheel = active && !ctx.input(|i| i.modifiers.ctrl);
+                let scale = 1. + o.font.min(2) as f32 * 0.15;
+                let ev = terminal::pane(ui, &cp, self.terms.get_mut(&id), id, body, z, scale, focus, wheel);
+                if ev.clicked {
                     self.focus = Some(id);
                     raise = Some(id);
                 }
-                if let Some(t) = self.terms.get_mut(&id) {
-                    t.paint(
-                        &cp,
-                        screen.shrink(11. * z),
-                        z * (1. + o.font.min(2) as f32 * 0.15),
-                        focus,
-                        if active && !ctx.input(|i| i.modifiers.ctrl) {
-                            scroll
-                        } else {
-                            0.
-                        },
-                    );
-                }
-                if self.terms.get(&id).is_none_or(|t| t.ended) {
-                    if btn(
-                        ui,
-                        Rect::from_center_size(body.center(), vec2(130., 36.)),
-                        "play",
-                        "Start session",
-                        "New process",
-                        true,
-                    ) {
-                        resume = Some(id)
-                    }
+                if ev.restart {
+                    resume = Some(id)
                 }
             } else {
                 let draw = ui
@@ -581,15 +488,10 @@ impl App {
             self.choose_link(id)
         }
         if let Some(id) = resume {
-            let o = self.find(id);
-            match Terminal::spawn(o.kind, Path::new(&o.folder), ctx.clone(), false) {
-                Ok(t) => {
-                    self.terms.insert(id, t);
-                    self.focus = Some(id)
-                }
-                Err(e) => self.notice = e,
-            }
+            self.restart(id, ctx);
         }
+        let kinds: HashMap<u64, usize> = self.data.items.iter().map(|o| (o.id, o.kind)).collect();
+        flow::overlay(&cp, &mut self.crew, &rects, &kinds, z, ctx.input(|i| i.time));
         self.chrome(ui, r, ctx);
     }
 }

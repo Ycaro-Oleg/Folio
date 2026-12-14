@@ -7,7 +7,10 @@ mod theme;
 mod agent;
 mod clipboard;
 mod context;
+mod crew;
+mod flow;
 mod library;
+mod providers;
 mod terminal;
 mod workspace;
 use context::{fit_image, IMAGE};
@@ -54,6 +57,8 @@ struct App {
     shot: String,
     frames: u32,
     pending: Option<(u64, f64)>,
+    /// Agent roles, handoffs and flow animations (agents feature).
+    crew: crew::Crew,
     _lock: Option<fs::File>,
 }
 impl eframe::App for App {
@@ -140,7 +145,8 @@ impl eframe::App for App {
         if !self.shot.is_empty() {
             self.frames += 1;
             ctx.request_repaint();
-            if self.frames == 145 {
+            self.capture_tick(ctx);
+            if self.capture_due(time) {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
             }
             for event in ctx.input(|i| i.events.clone()) {
@@ -177,13 +183,13 @@ fn main() -> eframe::Result {
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle"
+                "paper" | "picker" | "shell" | "links" | "bundle" | "agents" | "agents-narrow" | "agents-edit" | "install" | "quit" | "picker-narrow"
             )
         })
         .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1220., 770.])
+            .with_inner_size(if shot.ends_with("-narrow") { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
@@ -253,7 +259,13 @@ fn main() -> eframe::Result {
             let bind = path.with_file_name("bind-project.json");
             let changed = shot.is_empty() && workspace::apply_binding(&mut data, &bind)?;
             let migrate = shot.is_empty() && (!path.exists() || changed);
+            let crew = if shot.is_empty() {
+                crew::Crew::load(path.with_file_name("crew.json"))
+            } else {
+                crew::Crew::default()
+            };
             let mut app = App {
+                crew,
                 lib: Browser::default(),
                 setup: workspace::Setup::default(),
                 data,
@@ -284,6 +296,8 @@ fn main() -> eframe::Result {
                 }
             }
             app.load_images(ctx);
+            // Find installed agent CLIs early so the New terminal picker opens settled.
+            providers::refresh(ctx);
             if matches!(app.shot.as_str(), "links" | "bundle") {
                 app.data.library.right = app.shot == "bundle";
                 app.data.library.project = "Navigation study".into();
@@ -312,7 +326,7 @@ fn main() -> eframe::Result {
                     app.review(4);
                 }
             }
-            if app.shot == "picker" {
+            if matches!(app.shot.as_str(), "picker" | "picker-narrow" | "install") {
                 if let Ok(raw) = fs::read(&app.path) {
                     if let Ok(mut saved) = serde_json::from_slice::<Book>(&raw) {
                         let _ = workspace::apply_binding(&mut saved, &bind);
@@ -321,12 +335,21 @@ fn main() -> eframe::Result {
                     }
                 }
 
+                providers::warm();
                 app.open_setup(false);
+                if app.shot == "install" {
+                    providers::simulate_missing(2);
+                    app.chosen = 2;
+                    app.setup.role = crew::Role::suggested(2);
+                }
+            }
+            if app.shot.starts_with("agents") || app.shot == "quit" {
+                app.capture_agents(ctx);
             }
             if app.shot == "shell" {
                 app.data.items.truncate(1);
                 app.add(3, ctx).unwrap();
-                app.terms[&3].send(b"Write-Output (41+1)\r").unwrap();
+                app.terms[&3].send(crew::SHELL_DEMO.as_bytes()).unwrap();
             }
             Ok(Box::new(app))
         }),
@@ -382,6 +405,7 @@ fn canvas_workflow() {
         shot: String::new(),
         frames: 0,
         pending: None,
+        crew: crew::Crew::default(),
         _lock: None,
     };
     app.data.init();
