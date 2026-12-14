@@ -1380,6 +1380,11 @@ mod tests {
     #[test]
     fn pty() {
         for k in [3, 0, 1, 2] {
+            // CI runners have no agent CLIs (FOLIO_CI is set there); the shell still runs.
+            if k != 3 && std::env::var_os("FOLIO_CI").is_some() {
+                println!("FOLIO_CI: {} skipped", NAMES[k]);
+                continue;
+            }
             let mut t = Terminal::spawn(k, Path::new(crate::terminal::root()), Context::default(), k != 3).unwrap();
             t.resize(28, 94);
             if k == 3 {
@@ -1564,6 +1569,11 @@ fn pane_selects_copies_and_restarts() {
 #[cfg(test)]
 #[test]
 fn interactive_startup_no_prompt() {
+    // Needs Claude Code, Codex and Gemini CLI installed; CI runners (FOLIO_CI) have none.
+    if std::env::var_os("FOLIO_CI").is_some() {
+        println!("FOLIO_CI: agent CLI startup skipped");
+        return;
+    }
     for k in 0..3 {
         let path = Path::new(crate::terminal::root()).join("build/terminal-qa");
         std::fs::create_dir_all(&path).unwrap();
