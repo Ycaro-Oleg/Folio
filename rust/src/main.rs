@@ -7,6 +7,8 @@ mod theme;
 mod agent;
 #[cfg(test)]
 mod board_tests;
+#[cfg(test)]
+mod perf_tests;
 mod clipboard;
 mod context;
 mod crew;
