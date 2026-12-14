@@ -772,6 +772,13 @@ impl App {
                 self.ux.settings_anchor = Some(rr(r.width() - 199., 11., 36., 36.));
             }
             ("whatsnew", 1) => self.ux.whats_new = true,
+            // Find on canvas with the second of three matches ringed.
+            ("find", 20) => {
+                self.ed.selected.clear();
+                self.open_find();
+                self.ed.find.query = "checkout".into();
+            }
+            ("find", 40) => self.find_step(r, false),
             ("night" | "palette" | "toasts", 3) => {
                 // Zoom in a little so the board overflows and the minimap appears.
                 self.zoom_to(self.z * 1.45);

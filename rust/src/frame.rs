@@ -33,7 +33,7 @@ fn area(r: Rect) -> f32 {
 }
 /// Title font size at zoom `z`: follows the board, clamped so it stays readable.
 pub(crate) fn title_size(z: f32) -> f32 {
-    (13. * z).clamp(11.5, 16.)
+    (14. * z).clamp(12., 17.)
 }
 /// The frame holding box `r` of item `id`: the smallest frame fully containing it. A frame
 /// (`frame`) only sits in a strictly larger frame; ties go to the later frame.
@@ -429,4 +429,65 @@ pub(crate) fn preview(p: &Painter, sr: Rect, z: f32) {
     let th = t();
     let rad = (8. * z).clamp(2., 10.) as u8;
     p.rect(sr, rad, fade(th.surface, 0.62), Stroke::new(1.2_f32, th.accent), StrokeKind::Inside);
+}
+
+impl App {
+    /// Capture scene for `frames` and `find`: a board organized into three titled frames with
+    /// notes, shapes and an agent terminal inside, the middle frame selected.
+    pub(crate) fn frames_scene(&mut self) {
+        // A sample project folder, so captures never show where Folio runs from.
+        self.data.folder = "C:/Projects/checkout-flow".into();
+        let folder = self.data.folder.clone();
+        self.data.library.hidden = true;
+        self.data.library.project = "Checkout flow".into();
+        self.data.links.clear();
+        let item = |id: u64, k: usize, x: f32, y: f32, w: f32, h: f32, body: &str| {
+            let mut o = Item::new(id, k, x, y, folder.clone());
+            (o.w, o.h) = (w, h);
+            o.body = body.into();
+            o
+        };
+        let frame = |id: u64, x: f32, y: f32, w: f32, h: f32, title: &str| {
+            let mut o = item(id, FRAME, x, y, w, h, "");
+            o.label = title.into();
+            o
+        };
+        let shape = |id: u64, k: usize, x: f32, y: f32, w: f32, h: f32, body: &str, color: u8| {
+            let mut o = item(id, k, x, y, w, h, body);
+            o.pen = Pen { color, size: 1, marker: false };
+            o.fill = 1;
+            o
+        };
+        let mut items = vec![
+            frame(1, -800., -290., 420., 560., "Research"),
+            frame(2, -330., -290., 560., 560., "Build"),
+            frame(3, 280., -290., 440., 560., "Review"),
+            item(4, NOTE, -770., -240., 360., 170., "Shoppers drop off at shipping. Keep the cart summary visible while paying."),
+            item(5, NOTE, -770., -40., 360., 150., "Checkout benchmark: three steps, one screen on desktop."),
+            item(6, TEXT, -770., 160., 300., 40., "Sources: 12 interviews"),
+        ];
+        let mut agent = item(7, 0, -300., -240., 500., 330., "");
+        agent.label = "Checkout agent".into();
+        items.push(agent);
+        items.push(shape(8, RECT, -300., 130., 150., 86., "Cart", 4));
+        items.push(shape(9, RECT, 30., 130., 150., 86., "Payment", 4));
+        items.push(shape(10, RECT, 310., -240., 380., 120., "Accessibility pass", 2));
+        let mut ship = shape(11, ELLIPSE, 400., 20., 200., 120., "Ship", 3);
+        ship.fill = 2;
+        items.push(ship);
+        items.push(item(12, TEXT, 310., 190., 380., 40., "Checkout review on Friday"));
+        let bind = |to: u64| Some(Bind { to, at: [0.5, 0.5], precise: false });
+        for (id, a, b) in [(13, 8, 9), (14, 10, 11)] {
+            let mut o = Item::new(id, ARROW, 0., 0., String::new());
+            o.pen = Pen { color: 0, size: 1, marker: false };
+            o.binds = [bind(a), bind(b)];
+            o.set_ends(pos2(0., 0.), pos2(100., 0.));
+            items.push(o);
+        }
+        self.data.items = items;
+        self.data.links = vec![(4, 7), (5, 7)];
+        links::settle(&mut self.data.items);
+        self.data.next = 15;
+        self.ed.selected = vec![2];
+    }
 }
