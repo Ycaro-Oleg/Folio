@@ -16,6 +16,8 @@ pub(crate) const T_RECT: usize = 5;
 pub(crate) const T_ELLIPSE: usize = 6;
 pub(crate) const T_ARROW: usize = 7;
 pub(crate) const T_TEXT: usize = 8;
+/// Frame tool (frame.rs): drag to frame an area, click for a default frame.
+pub(crate) const T_FRAME: usize = 9;
 
 /// Item kind a shape tool creates.
 pub(crate) fn shape_kind(tool: usize) -> Option<usize> {
@@ -35,7 +37,7 @@ pub(crate) fn shape_tool(kind: usize) -> usize {
 }
 /// Tools that take over the whole board surface while active.
 pub(crate) fn takes_surface(tool: usize) -> bool {
-    matches!(tool, PEN | HAND | ERASER | T_RECT | T_ELLIPSE | T_ARROW | T_TEXT)
+    matches!(tool, PEN | HAND | ERASER | T_RECT | T_ELLIPSE | T_ARROW | T_TEXT | T_FRAME)
 }
 
 const CLIP: &str = "folio-board:";
@@ -140,6 +142,8 @@ impl App {
             return;
         }
         let ids = self.ed.selected.clone();
+        // Frames carry what is inside them (measured before anything moves).
+        let carried = frame::before_arrange(&self.data.items, &ids);
         let changed = match a {
             Arrange::Align(how) => selection::align(&mut self.data.items, &ids, how),
             Arrange::Spread(h) => selection::distribute(&mut self.data.items, &ids, h),
@@ -156,6 +160,7 @@ impl App {
                 true
             }
         };
+        frame::after_arrange(&mut self.data.items, carried);
         if changed {
             self.dirty = true;
         }
@@ -191,6 +196,12 @@ impl App {
                     modifiers: m,
                 } => {
                     let is = |k: Key| key == k || physical_key == Some(k);
+                    if m.alt && m.command && is(Key::F) {
+                        if !repeat {
+                            self.frame_selection();
+                        }
+                        continue;
+                    }
                     if m.alt {
                         // Arrange keys (as in tldraw): Alt+A/H/D align left, centers, right;
                         // Alt+W/V/S top, middles, bottom; Alt+Shift+H/V distribute.
@@ -264,6 +275,7 @@ impl App {
                         }
                         _ if m.shift && is(Key::Num2) => self.zoom_selection(r),
                         _ if m.shift && is(Key::L) && !repeat => self.arrange(Arrange::Lock),
+                        _ if m.shift && is(Key::F) && !repeat => self.next_frame(r),
                         _ if repeat || m.shift => {}
                         Key::V => self.set_tool(SELECT),
                         Key::H => self.set_tool(HAND),
@@ -277,6 +289,7 @@ impl App {
                         Key::O => self.set_tool(T_ELLIPSE),
                         Key::A => self.set_tool(T_ARROW),
                         Key::T => self.set_tool(T_TEXT),
+                        Key::F => self.set_tool(T_FRAME),
                         Key::N => {
                             let _ = self.add(NOTE, ctx);
                         }
@@ -401,6 +414,7 @@ impl App {
         let kinds: HashMap<u64, usize> = self.data.items.iter().map(|o| (o.id, o.kind)).collect();
         let terms: Vec<u64> = ids.iter().copied().filter(|id| kinds.get(id).is_some_and(|k| *k < SKETCH)).collect();
         let gone: Vec<u64> = ids.iter().copied().filter(|id| kinds.get(id).is_some_and(|k| *k >= SKETCH)).collect();
+        let frame_note = self.frame_delete_notice(&gone);
         if !gone.is_empty() {
             self.data.items.retain(|o| !gone.contains(&o.id));
             self.data.links.retain(|(a, b)| !gone.contains(a) && !gone.contains(b));
@@ -412,6 +426,9 @@ impl App {
                 gone.len(),
                 if gone.len() == 1 { "" } else { "s" }
             );
+            if let Some(n) = frame_note {
+                self.notice = n;
+            }
         }
         if let Some(&t) = terms.first() {
             // Terminals end a live process: keep the explicit confirmation.
@@ -421,11 +438,14 @@ impl App {
         }
     }
     fn chosen(&self) -> (Vec<Item>, Vec<(u64, u64)>) {
+        // A frame comes with everything inside it.
+        let roots: Vec<u64> = self.data.items.iter().filter(|o| o.kind == FRAME && self.ed.is(o.id)).map(|o| o.id).collect();
+        let inside = frame::descendants(&self.data.items, &roots);
         let items: Vec<Item> = self
             .data
             .items
             .iter()
-            .filter(|o| self.ed.is(o.id) && o.kind >= SKETCH)
+            .filter(|o| (self.ed.is(o.id) || inside.contains(&o.id)) && o.kind >= SKETCH)
             .cloned()
             .collect();
         let ids: Vec<u64> = items.iter().map(|o| o.id).collect();
@@ -458,7 +478,8 @@ impl App {
     pub(crate) fn duplicate(&mut self, ctx: &Context) {
         let (items, links) = self.chosen();
         if !items.is_empty() {
-            self.place(ctx, items, links, vec2(28., 28.));
+            let d = frame::beside(&items).unwrap_or(vec2(28., 28.));
+            self.place(ctx, items, links, d);
         }
     }
     /// Paste board items copied from Folio, or plain text as a text label.
@@ -474,8 +495,8 @@ impl App {
                 });
             if let Some((items, links)) = parsed.or_else(|| self.ed.clip.clone()) {
                 self.ed.pastes += 1;
-                let d = 28. * self.ed.pastes as f32;
-                self.place(ctx, items, links, vec2(d, d));
+                let d = frame::beside(&items).unwrap_or(vec2(28., 28.)) * self.ed.pastes as f32;
+                self.place(ctx, items, links, d);
             }
             return;
         }
@@ -559,10 +580,14 @@ impl App {
         }
     }
     pub(crate) fn nudge(&mut self, d: Vec2) {
-        let ids = self.ed.selected.clone();
+        let mut ids = self.ed.selected.clone();
+        // Unlocked frames carry what is inside them, locked or not.
+        let roots: Vec<u64> = self.data.items.iter().filter(|o| o.kind == FRAME && !o.locked && ids.contains(&o.id)).map(|o| o.id).collect();
+        let inside = frame::descendants(&self.data.items, &roots);
+        ids.extend(inside.iter().copied().filter(|id| !ids.contains(id)).collect::<Vec<_>>());
         let (mut locked, mut moved) = (false, false);
         for o in self.data.items.iter_mut().filter(|o| ids.contains(&o.id)) {
-            if o.locked {
+            if o.locked && !inside.contains(&o.id) {
                 locked = true;
                 continue;
             }
@@ -619,7 +644,7 @@ impl App {
             .data
             .items
             .iter()
-            .filter(|o| self.ed.is(o.id) && o.is_shape())
+            .filter(|o| self.ed.is(o.id) && o.is_shape() && o.kind != FRAME)
             .map(|o| o.kind)
             .collect();
         let mode = match self.tool {

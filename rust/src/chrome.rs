@@ -38,6 +38,7 @@ pub(crate) const DOCK: &[&[DockItem]] = &[
     &[
         DockItem { icon: "square", name: "Shapes", hint: "R rectangle · O ellipse · A arrow", key: "R", act: Act::Shapes },
         DockItem { icon: "type", name: "Text", hint: "Click to place a label", key: "T", act: Act::Tool(tools::T_TEXT) },
+        DockItem { icon: "frame", name: "Frame", hint: "Drag to frame an area · click for a default frame", key: "F", act: Act::Tool(tools::T_FRAME) },
         DockItem { icon: "link-2", name: "Link", hint: "Choose two items · repeat a pair to unlink", key: "L", act: Act::Tool(tools::LINK) },
     ],
     &[
@@ -99,6 +100,7 @@ impl App {
         self.top_bar(ui, r, ctx, &th);
         ux::zone(ctx, Zone::View);
         self.zoom_pill(ui, view, r, &th);
+        self.find_bar(ui, r, ctx);
         ux::zone(ctx, Zone::Dock);
         let dock = self.dock(ui, r, ctx, &th);
         self.mode_chip(ui, ctx, dock, &th);

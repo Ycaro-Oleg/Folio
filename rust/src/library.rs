@@ -1115,6 +1115,10 @@ impl App {
             self.choose_link(id);
             return;
         }
+        if self.data.items.iter().any(|o| o.id == id && o.kind == FRAME) {
+            self.reset();
+            return self.go_frame(id, screen);
+        }
         self.reset();
         self.focus = Some(id);
         let area = self.viewport(screen);
@@ -2169,7 +2173,8 @@ impl App {
                         .iter()
                         .filter(|o| filter.is_none_or(|f| Kind::of(o.kind) == f))
                         .collect();
-                    order.sort_by_key(|i| i.id);
+                    // Frames lead the list: they organize the board.
+                    order.sort_by_key(|i| (i.kind != FRAME, i.id));
                     for o in order {
                         let (_, row) = ui.allocate_space(vec2(ui.available_width(), 46.));
                         let resp = ui
@@ -2203,6 +2208,10 @@ impl App {
                             .filter(|&&(a, b)| a == o.id || b == o.id)
                             .count();
                         let mut tag = o.category().to_string();
+                        if o.kind == FRAME {
+                            let k = crate::frame::descendants(&self.data.items, &[o.id]).len();
+                            tag.push_str(&format!("  ·  {k} item{}", if k == 1 { "" } else { "s" }));
+                        }
                         if kind == Kind::Sketch {
                             tag.push_str(&match o.lines.len() {
                                 0 => "  ·  empty".to_string(),

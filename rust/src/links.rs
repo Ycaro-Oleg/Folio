@@ -190,7 +190,7 @@ pub(crate) fn target(items: &[Item], p: Pos2, skip: u64, tol: f32) -> Option<u64
     items
         .iter()
         .rev()
-        .find(|o| o.id != skip && bindable(o) && near(o, p, tol))
+        .find(|o| o.id != skip && o.kind != FRAME && bindable(o) && near(o, p, tol))
         .map(|o| o.id)
 }
 /// Binding for an arrow end dropped at `p` on `o`. Precise anchors within `snap` of the

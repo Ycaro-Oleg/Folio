@@ -282,13 +282,20 @@ pub(crate) fn render_with(
             .iter()
             .map(|o| (o.id, Rect::from_min_max(px(o.rect().min), px(o.rect().max))))
             .collect();
-        // Links under the items, items in stacking order, link labels on top: as on the board.
+        // Frames behind everything (largest first), then links under the items, items in
+        // stacking order and link labels on top: as on the board.
+        let mut frames: Vec<&Item> = items.iter().filter(|o| o.kind == FRAME).collect();
+        frames.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
+        for o in frames {
+            frame_box(&mut pix, &text, o, rects[&o.id], s);
+        }
         for (a, c) in &links {
             link(&mut pix, &links::link_ctrl(rects[a], rects[c]), s);
         }
         for o in &items {
             let r = rects[&o.id];
             match o.kind {
+                FRAME => {}
                 DRAWING => ink::raster_at(&mut pix, o, s, r.min.to_vec2()),
                 k if k >= RECT => shape(&mut pix, &text, o, r, s),
                 _ => card(&mut pix, &text, o, r, s, images, screens),
@@ -336,8 +343,24 @@ fn scene(ctx: &Context, items: &[Item], links: &[(u64, u64)], only: Option<&[u64
 }
 
 /// The items' box grown by any arrow or link label that reaches past them (board units).
+/// A frame: tinted surface, hairline border and its title just above the top-left corner.
+fn frame_box(pix: &mut Pixmap, text: &Text, o: &Item, r: Rect, s: f32) {
+    // The board paints the surface at 62% over the paper; exports are opaque.
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * 0.62).round() as u8;
+    let tint = Color32::from_rgb(mix(P.paper.r(), P.surface.r()), mix(P.paper.g(), P.surface.g()), mix(P.paper.b(), P.surface.b()));
+    fill(pix, r, [8. * s; 4], tint);
+    outline(pix, r, 8. * s, s, P.line);
+    let size = 13. * s;
+    let at = pos2(r.left() + s, r.top() - 5. * s - size * 0.6);
+    let clip = Rect::from_min_max(pos2(r.left(), r.top() - 5. * s - size * 1.6), pos2(r.right(), r.top()));
+    text.draw(pix, &frame::frame_name(o), FontFamily::Name("bold".into()), size, P.muted, at, r.width(), 1, clip, true);
+}
 fn bounds(text: &Text, items: &[Item], links: &[(u64, u64)]) -> Rect {
-    let mut b = items.iter().fold(Rect::NOTHING, |b, o| b.union(o.rect()));
+    // Frame titles sit above the frame's top edge.
+    let mut b = items.iter().fold(Rect::NOTHING, |b, o| {
+        let r = o.rect();
+        b.union(if o.kind == FRAME { Rect::from_min_max(r.min - vec2(0., 24.), r.max) } else { r })
+    });
     for o in items.iter().filter(|o| o.kind == ARROW) {
         if let Some((chip, _)) = arrow_chip(text, o, o.rect(), 1.) {
             b = b.union(chip);
@@ -680,6 +703,8 @@ impl App {
     pub(crate) fn export_scene(&mut self, ctx: &Context) {
         if self.shot.starts_with("export-ink") {
             self.ink_scene();
+        } else if self.shot.starts_with("export-frames") {
+            self.frames_scene();
         } else {
             self.connect_scene(ctx);
         }

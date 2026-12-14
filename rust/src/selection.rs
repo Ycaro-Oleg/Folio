@@ -97,6 +97,10 @@ pub(crate) struct Editor {
     pub(crate) label: Option<((u64, u64), String, bool)>,
     /// Item an arrow end being dragged would attach to, and its precise anchor if any.
     pub(crate) bind_hint: Option<(u64, Option<Pos2>)>,
+    /// Frame titles, the title being edited and the frame a drag would drop into (frame.rs).
+    pub(crate) frame: frame::State,
+    /// The find bar (find.rs).
+    pub(crate) find: find::Find,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -130,6 +134,8 @@ impl Default for Editor {
             hover_link: None,
             label: None,
             bind_hint: None,
+            frame: Default::default(),
+            find: Default::default(),
         }
     }
 }
@@ -215,9 +221,14 @@ fn ellipse_d(r: Rect, p: Pos2) -> f32 {
     // Approximate distance from the outline in board units.
     (d - 1.) * a.min(b)
 }
-/// Topmost item at `p` (board units). `tol` is the pick distance in board units.
+/// Topmost item at `p` (board units). `tol` is the pick distance in board units. Frames sit
+/// behind everything: they are tried last, innermost first, and only their border is solid
+/// (inside a frame is a soft hit). Frame titles are picked by `App::pick_at` (frame.rs).
 pub(crate) fn hit(items: &[Item], p: Pos2, tol: f32) -> Option<Hit> {
     for o in items.iter().rev() {
+        if o.kind == FRAME {
+            continue;
+        }
         let r = o.rect();
         if !r.expand(tol + 30.).contains(p) {
             continue;
@@ -266,7 +277,7 @@ pub(crate) fn hit(items: &[Item], p: Pos2, tol: f32) -> Option<Hit> {
             return Some(Hit { id: o.id, soft });
         }
     }
-    None
+    frame::hit(items, p, tol)
 }
 /// Items touched by a marquee (board units). Hollow shapes need the marquee to reach
 /// their outline or contain them; strokes need the marquee to cross the ink.
@@ -303,6 +314,8 @@ pub(crate) fn brush(items: &[Item], m: Rect) -> Vec<u64> {
                     let inner = r.shrink(shapes::outline_width(o.pen) + 2.);
                     !inner.contains_rect(m)
                 }
+                // A marquee inside a frame selects what it touches, never the frame itself.
+                FRAME => false,
                 _ => true,
             }
         })
@@ -362,6 +375,7 @@ pub(crate) fn min_size(o: &Item) -> Vec2 {
         k if k < SKETCH => vec2(380., 204.),
         RECT | ELLIPSE => vec2(12., 12.),
         DRAWING => vec2(2. * PAD + 4., 2. * PAD + 4.),
+        FRAME => frame::MIN,
         _ => vec2(214., 150.),
     }
 }

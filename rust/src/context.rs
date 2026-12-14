@@ -9,6 +9,7 @@ impl Item {
             IMAGE => "Image",
             DRAWING => "Drawing",
             TEXT => "Text",
+            FRAME => "Frame",
             k if k >= RECT => "Shape",
             3 => "Terminal",
             _ => "Agent",

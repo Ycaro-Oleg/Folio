@@ -13,7 +13,9 @@ mod clipboard;
 mod context;
 mod crew;
 mod export;
+mod find;
 mod flow;
+mod frame;
 mod help;
 mod history;
 mod icon;
@@ -262,10 +264,13 @@ fn main() -> eframe::Result {
                     | "connect-edit"
                     | "export-ink"
                     | "export-connect"
+                    | "export-frames"
                     | "export-selection"
                     | "focus"
                     | "scale"
                     | "whatsnew"
+                    | "frames"
+                    | "find"
             )
         })
         .unwrap_or_default();
@@ -465,6 +470,9 @@ fn main() -> eframe::Result {
             }
             if app.shot.starts_with("export-") {
                 app.export_scene(ctx);
+            }
+            if matches!(app.shot.as_str(), "frames" | "find") {
+                app.frames_scene();
             }
             if matches!(app.shot.as_str(), "picker" | "picker-narrow" | "install") {
                 if let Ok(raw) = fs::read(&app.path) {

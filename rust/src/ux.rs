@@ -450,6 +450,9 @@ impl App {
             self.ux.settings = false;
         } else if self.lib.close_menu() {
         } else if self.crew.popover.take().is_some() {
+        } else if self.ed.find.open && (self.ed.find.focused || !self.ux.typing_last) {
+            // The find bar, unless another text field has the keyboard.
+            self.ed.find.close();
         } else if self.ux.whats_new {
             self.dismiss_whats_new();
         } else if self.ux.typing_last {
@@ -506,6 +509,7 @@ impl App {
             return;
         }
         self.export_keys(ctx); // Ctrl+Shift+E, Ctrl+Shift+C (export.rs)
+        self.find_keys(ctx);
         // Library, Settings and interface scale. The board never uses these chords; the
         // wheel keeps zooming the board.
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
@@ -769,6 +773,13 @@ impl App {
                 self.ux.settings_anchor = Some(rr(r.width() - 199., 11., 36., 36.));
             }
             ("whatsnew", 1) => self.ux.whats_new = true,
+            // Find on canvas with the second of three matches ringed.
+            ("find", 20) => {
+                self.ed.selected.clear();
+                self.open_find();
+                self.ed.find.query = "checkout".into();
+            }
+            ("find", 40) => self.find_step(r, false),
             ("night" | "palette" | "toasts", 3) => {
                 // Zoom in a little so the board overflows and the minimap appears.
                 self.zoom_to(self.z * 1.45);

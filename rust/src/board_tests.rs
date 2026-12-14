@@ -600,3 +600,154 @@ fn large_board_frame_times() {
     report.push(format!("history check: {:.2} ms", start.elapsed().as_secs_f64() * 1000. / 20.));
     eprintln!("large board ({} items): {}", t.app.data.items.len(), report.join(", "));
 }
+
+/// A rectangle with a fill, so a press inside it grabs it.
+fn solid(id: u64, x: f32, y: f32) -> Item {
+    let mut o = Item::new(id, RECT, x, y, String::new());
+    (o.w, o.h, o.fill) = (100., 80., 1);
+    o
+}
+
+#[test]
+fn frames_create_carry_adopt_release_nest_and_undo() {
+    let mut t = Rig::new();
+    t.idle(2);
+    // The Frame tool: a drag frames that area, named Frame 1, then back to Select.
+    t.key(Key::F, Modifiers::NONE);
+    assert_eq!(t.app.tool, tools::T_FRAME);
+    t.drag(&[t.at(-300., -200.), t.at(-100., 0.), t.at(100., 150.)]);
+    let f = t.app.data.items.iter().find(|o| o.kind == FRAME).expect("a frame").clone();
+    assert_eq!((f.x, f.y, f.w, f.h), (-300., -200., 400., 350.));
+    assert_eq!(f.label, "Frame 1");
+    assert_eq!((t.app.tool, t.app.ed.selected.clone()), (tools::SELECT, vec![f.id]));
+    // A click with the tool places a default frame, named Frame 2.
+    t.key(Key::F, Modifiers::NONE);
+    t.click(t.at(400., 120.));
+    let g = t.app.data.items.iter().find(|o| o.kind == FRAME && o.id != f.id).unwrap().clone();
+    assert_eq!((g.label.as_str(), g.w, g.h), ("Frame 2", frame::DEFAULT.x, frame::DEFAULT.y));
+    assert_eq!(g.rect().center(), pos2(400., 120.));
+    t.app.data.items.retain(|o| o.id != g.id);
+
+    // Items fully inside belong to the frame; the one outside does not.
+    let (inner, outer) = (t.app.data.next, t.app.data.next + 1);
+    t.app.data.items.push(solid(inner, -250., -100.));
+    t.app.data.items.push(solid(outer, 300., 0.));
+    t.app.data.next += 2;
+    t.app.ed.selected.clear();
+    t.idle(3);
+    let owners = frame::owners(&t.app.data.items);
+    assert_eq!((owners.get(&inner), owners.get(&outer)), (Some(&f.id), None));
+
+    // Dragging the frame by its border carries its members; one undo step puts all back.
+    t.mods = CMD; // No snapping, so the offsets are exact.
+    t.drag(&[t.at(-300., 60.), t.at(-250., 80.), t.at(-200., 110.)]);
+    t.mods = Modifiers::NONE;
+    assert_eq!((t.item(f.id).x, t.item(f.id).y), (-200., -150.));
+    assert_eq!((t.item(inner).x, t.item(inner).y), (-150., -50.));
+    assert_eq!((t.item(outer).x, t.item(outer).y), (300., 0.), "outside the frame stays");
+    t.key(Key::Z, CMD);
+    assert_eq!((t.item(f.id).x, t.item(inner).x), (-300., -250.));
+
+    // A click inside a frame's empty space is paper: it selects nothing.
+    t.app.ed.selected = vec![inner];
+    t.click(t.at(0., 100.));
+    assert!(t.app.ed.selected.is_empty(), "{:?}", t.app.ed.selected);
+
+    // Dropping an item in adopts it; dragging it out releases it.
+    t.mods = CMD;
+    t.drag(&[t.at(350., 40.), t.at(100., 40.), t.at(-150., 40.)]);
+    t.mods = Modifiers::NONE;
+    assert_eq!(frame::owners(&t.app.data.items).get(&outer), Some(&f.id));
+    t.mods = CMD;
+    t.drag(&[t.at(-150., 40.), t.at(200., 40.), t.at(450., 40.)]);
+    t.mods = Modifiers::NONE;
+    assert_eq!(frame::owners(&t.app.data.items).get(&outer), None);
+
+    // Frame selection wraps the selection with padding, nested in the outer frame.
+    t.app.ed.selected = vec![inner];
+    t.key(Key::F, Modifiers { alt: true, ..CMD });
+    let nest = t.app.ed.selected[0];
+    assert_eq!(t.item(nest).kind, FRAME);
+    assert_eq!(t.item(nest).rect(), t.item(inner).rect().expand(frame::PADDING));
+    assert_eq!(t.item(nest).label, "Frame 2", "the next free number");
+    let owners = frame::owners(&t.app.data.items);
+    assert_eq!((owners.get(&inner), owners.get(&nest)), (Some(&nest), Some(&f.id)));
+    // Moving the outer frame carries the nested frame and what is in it.
+    t.app.ed.selected = vec![f.id];
+    t.key(Key::ArrowRight, Modifiers { shift: true, ..Modifiers::NONE });
+    assert_eq!((t.item(f.id).x, t.item(nest).x, t.item(inner).x), (-290., -288., -240.));
+    // Undo removes the nudge, then the nested frame.
+    t.key(Key::Z, CMD);
+    t.key(Key::Z, CMD);
+    assert!(!t.app.data.items.iter().any(|o| o.id == nest));
+    assert_eq!(t.item(inner).x, -250.);
+
+    // Deleting a frame keeps what is inside it.
+    t.app.ed.selected = vec![f.id];
+    t.key(Key::Delete, Modifiers::NONE);
+    assert!(!t.app.data.items.iter().any(|o| o.id == f.id));
+    assert!(t.app.data.items.iter().any(|o| o.id == inner));
+    assert!(t.app.notice.contains("its item stays"), "{}", t.app.notice);
+}
+
+#[test]
+fn find_cycles_matches_and_glides_to_each() {
+    let ctx = Context::default();
+    let r = rr(0., 0., 1220., 770.);
+    let mut a = crate::test_app(&ctx);
+    a.data.library.hidden = true;
+    a.data.items.clear();
+    a.data.links.clear();
+    let mut fr = Item::new(1, FRAME, -600., -400., String::new());
+    (fr.w, fr.h, fr.label) = (500., 280., "Checkout".into());
+    let mut note = Item::new(2, NOTE, -400., -100., String::new());
+    note.body = "Review the CHECKOUT flow".into();
+    let mut text = Item::new(3, TEXT, 300., 200., String::new());
+    text.body = "checkout button".into();
+    let mut other = Item::new(4, TEXT, 0., 0., String::new());
+    other.body = "unrelated".into();
+    a.data.items = vec![fr, note, text, other];
+    a.data.next = 5;
+    a.ed.selected = vec![4];
+    crate::test_frame(&ctx, &mut a, r, vec![]);
+    let ctrl_f = |m: Modifiers| {
+        [true, false].map(|pressed| Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers: m }).to_vec()
+    };
+    crate::test_frame(&ctx, &mut a, r, ctrl_f(CMD));
+    crate::test_frame(&ctx, &mut a, r, vec![]);
+    assert!(a.ed.find.open && ctx.memory(|m| m.has_focus(Id::new("find-field"))));
+    crate::test_frame(&ctx, &mut a, r, vec![Event::Text("checkout".into())]);
+    crate::test_frame(&ctx, &mut a, r, vec![]);
+    let list = find::matches(&a.data.items, &a.data.links, &a.ed.find.query);
+    let order: Vec<find::Target> = list.iter().map(|m| m.target).collect();
+    use find::Target::Item as It;
+    assert_eq!(order, vec![It(1), It(2), It(3)], "frame title, note body, text; reading order, any case");
+    let aimed = |a: &App, i: usize| {
+        let (pan, z) = a.ed.goal.expect("a camera goal");
+        ((-pan / z).to_pos2() - list[i].view.center()).length() < 1.
+    };
+    assert_eq!(a.ed.find.current, Some(It(1)));
+    assert!(aimed(&a, 0), "typing glides to the first match");
+    let enter = |m: Modifiers| {
+        [true, false].map(|pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: m }).to_vec()
+    };
+    crate::test_frame(&ctx, &mut a, r, enter(Modifiers::NONE));
+    assert_eq!(a.ed.find.current, Some(It(2)));
+    assert!(aimed(&a, 1));
+    crate::test_frame(&ctx, &mut a, r, enter(Modifiers::NONE));
+    crate::test_frame(&ctx, &mut a, r, enter(Modifiers::NONE));
+    assert_eq!(a.ed.find.current, Some(It(1)), "wraps around");
+    crate::test_frame(&ctx, &mut a, r, enter(Modifiers::SHIFT));
+    assert_eq!(a.ed.find.current, Some(It(3)), "Shift+Enter goes back");
+    assert!(aimed(&a, 2));
+    assert!(ctx.memory(|m| m.has_focus(Id::new("find-field"))), "the field keeps focus while cycling");
+    // No matches says so; Escape closes the bar and nothing else.
+    a.ed.find.query = "zebra".into();
+    crate::test_frame(&ctx, &mut a, r, vec![]);
+    assert!(find::matches(&a.data.items, &a.data.links, "zebra").is_empty());
+    let esc = [true, false].map(|pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec();
+    crate::test_frame(&ctx, &mut a, r, esc);
+    crate::test_frame(&ctx, &mut a, r, vec![]);
+    assert!(!a.ed.find.open);
+    assert_eq!(a.ed.selected, vec![4], "Escape only closed the find bar");
+}
