@@ -50,7 +50,7 @@ pub struct Theme {
     pub info_soft: Color32,
     /// Sticky note paper.
     pub note: Color32,
-    /// Drawing paper for sketches; ink on it is always `sheet_ink` so it matches exported PNGs.
+    /// Drawing paper for sketch illustrations and the ink drawn on it.
     pub sheet: Color32,
     pub sheet_ink: Color32,
     /// Terminal body background.
@@ -130,8 +130,9 @@ pub const NIGHT: Theme = Theme {
     info: Color32::from_rgb(140, 176, 236),
     info_soft: Color32::from_rgb(43, 52, 66),
     note: Color32::from_rgb(96, 80, 43),
-    sheet: Color32::from_rgb(236, 229, 208),
-    sheet_ink: Color32::from_rgb(51, 51, 39),
+    // Sketch sheets follow the cards on Night paper (light strokes on a lifted surface).
+    sheet: Color32::from_rgb(58, 54, 48),
+    sheet_ink: Color32::from_rgb(237, 231, 215),
     terminal: Color32::from_rgb(24, 25, 23),
     shadow: Color32::from_rgba_premultiplied(0, 0, 0, 150),
     veil: Color32::from_rgba_premultiplied(8, 7, 5, 128),
@@ -489,7 +490,8 @@ impl<'a> Btn<'a> {
                 th.accent_ink,
             ),
             Tone::Soft => (
-                mix(mix(th.sunken, th.hover, hover), th.line_soft, down),
+                // A step toward the ink from the surface: a light chip on Paper, a lifted one on Night.
+                mix(mix(mix(th.surface, th.ink, 0.06), th.hover, hover), th.line_soft, down),
                 th.ink,
             ),
             Tone::Danger => (
@@ -506,7 +508,7 @@ impl<'a> Btn<'a> {
             p.rect_stroke(b, rad, Stroke::new(1.0_f32, fade(Color32::WHITE, 0.10 * opacity)), StrokeKind::Inside);
         }
         if self.tone == Tone::Soft {
-            p.rect_stroke(b, rad, Stroke::new(1.0_f32, fade(th.line_soft, opacity)), StrokeKind::Inside);
+            p.rect_stroke(b, rad, Stroke::new(1.0_f32, fade(if th.dark { th.line } else { th.line_soft }, opacity)), StrokeKind::Inside);
         }
         if res.has_focus() {
             focus_ring(&p, b, rad, th.accent);
@@ -693,7 +695,7 @@ pub(crate) fn apply_visuals(ctx: &Context) {
         s.interaction.tooltip_grace_time = 0.4;
         s.interaction.show_tooltips_only_when_still = false;
         s.spacing.tooltip_width = 320.;
-        s.spacing.menu_margin = Margin::symmetric(10, 8);
+        s.spacing.menu_margin = Margin::symmetric(12, 9);
     });
 }
 
@@ -734,6 +736,9 @@ fn legacy_pairs() -> &'static [(Color32, Color32)] {
             .collect()
     })
 }
+fn is_key(c: Color32) -> bool {
+    c.a() != 0 && c != Color32::PLACEHOLDER && legacy_pairs().iter().any(|(paper, _)| *paper == c)
+}
 fn night_color(c: &mut Color32) {
     if c.a() == 0 || *c == Color32::PLACEHOLDER {
         return;
@@ -758,6 +763,15 @@ pub(crate) fn remap_legacy(ctx: &Context) {
                 let n = list.all_entries().len();
                 for i in 0..n {
                     list.mutate_shape(eframe::egui::layers::ShapeIdx(i), |cs| {
+                        // Text needs a galley copy to recolor: only pay for it when it uses a key.
+                        if let Shape::Text(t) = &cs.shape {
+                            let hit = is_key(t.fallback_color)
+                                || t.override_text_color.is_some_and(is_key)
+                                || t.galley.job.sections.iter().any(|s| is_key(s.format.color));
+                            if !hit {
+                                return;
+                            }
+                        }
                         eframe::egui::epaint::shape_transform::adjust_colors(&mut cs.shape, night_color)
                     });
                 }
@@ -778,10 +792,18 @@ mod tests {
         night_color(&mut img);
         assert_eq!(img, Color32::WHITE, "image tints are never remapped");
         // No Night color is itself a Paper key, so remapping migrated code changes nothing.
-        for &(_, night) in legacy_pairs() {
+        let n = NIGHT;
+        let tokens = [
+            n.paper, n.dot, n.surface, n.raised, n.sunken, n.ink, n.muted, n.faint, n.line,
+            n.line_soft, n.hover, n.tint_hover, n.tint_press, n.accent, n.accent_hover, n.accent_ink,
+            n.accent_soft, n.danger, n.danger_soft, n.warning, n.warning_soft, n.success,
+            n.success_soft, n.info, n.info_soft, n.note, n.sheet, n.sheet_ink, n.terminal, n.shadow,
+            n.veil,
+        ];
+        for night in tokens.into_iter().chain(legacy_pairs().iter().map(|p| p.1)) {
             let mut again = night;
             night_color(&mut again);
-            assert_eq!(again, night);
+            assert_eq!(again, night, "{night:?} would be remapped");
         }
     }
     #[test]

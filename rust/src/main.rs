@@ -67,6 +67,10 @@ struct App {
     ux: ux::Ux,
 }
 impl eframe::App for App {
+    /// Capture modes can script the pointer (see ux.rs `capture_input`).
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+        self.capture_input(raw);
+    }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let time = ctx.input(|i| i.time);
         let r = ctx.screen_rect();
@@ -208,11 +212,14 @@ fn main() -> eframe::Result {
                     | "welcome"
                     | "settings"
                     | "dialog"
+                    | "hover"
             )
         })
         .unwrap_or_default();
     // `<mode> narrow` captures at the minimum window size and writes <mode>-narrow.png.
     let narrow = !shot.is_empty() && std::env::args().skip(2).any(|a| a == "narrow");
+    // `<mode> night` captures any design state in Night paper (writes <mode>-night.png).
+    let night = !shot.is_empty() && std::env::args().skip(2).any(|a| a == "night");
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size(if narrow { [820., 580.] } else { [1220., 770.] })
@@ -262,6 +269,7 @@ fn main() -> eframe::Result {
             // Look-and-feel prefs live in data/settings.json; captures use defaults.
             let mut ux = ux::Ux {
                 narrow,
+                night,
                 ..Default::default()
             };
             if shot.is_empty() {
@@ -269,7 +277,7 @@ fn main() -> eframe::Result {
                 ux.prefs = ux::Prefs::load(&prefs_path);
                 ux.prefs_path = Some(prefs_path);
             }
-            ux.prefs.dark = ux.prefs.dark || shot == "night";
+            ux.prefs.dark = ux.prefs.dark || night || shot == "night";
             set_theme(if ux.prefs.dark { NIGHT } else { LIGHT });
             apply_visuals(ctx);
             let mut data = Book::default();

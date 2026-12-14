@@ -108,6 +108,8 @@ pub struct Ux {
     pub scroll: Vec2,
     /// Capture at the minimum window size (`<mode> narrow`).
     pub narrow: bool,
+    /// Capture in Night paper (`<mode> night`).
+    pub night: bool,
     pub(crate) had_dialog: bool,
     /// Board pan and zoom held while an overlay is open (Ctrl+wheel must not move it).
     pub(crate) frozen: Option<(Vec2, f32)>,
@@ -135,11 +137,14 @@ impl Ux {
     }
     /// File name for a capture of `mode`.
     pub fn shot_name(&self, mode: &str) -> String {
-        if self.narrow {
-            format!("{mode}-narrow")
-        } else {
-            mode.to_string()
+        let mut name = mode.to_string();
+        if self.night && mode != "night" {
+            name += "-night";
         }
+        if self.narrow {
+            name += "-narrow";
+        }
+        name
     }
 }
 
@@ -302,6 +307,17 @@ impl App {
         if now != s {
             self.ux.prefs.steps = now;
             self.ux.save();
+        }
+    }
+    /// Scripted pointer for the `hover` capture: rests on the Pen tool so the dock's hover
+    /// state and tooltip (name, hint, shortcut) show up in the screenshot.
+    pub(crate) fn capture_input(&mut self, raw: &mut RawInput) {
+        if self.shot != "hover" || self.frames < 30 {
+            return;
+        }
+        let Some(r) = raw.screen_rect else { return };
+        if let Some(cell) = self.dock_cell(r, "Pen") {
+            raw.events.push(Event::PointerMoved(cell.center()));
         }
     }
     /// Scripted states for capture modes (see main()).

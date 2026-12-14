@@ -59,7 +59,7 @@ impl App {
         p.add(Shape::line(squiggle, Stroke::new(2.0_f32, th.sheet_ink)));
         let term = Rect::from_center_size(c + vec2(96., 0.), vec2(96., 64.));
         p.add(shadow(1).as_shape(term, 8));
-        p.rect_filled(term, 8, th.terminal);
+        p.rect(term, 8, th.terminal, Stroke::new(1.0_f32, if th.dark { th.line } else { th.terminal }), StrokeKind::Inside);
         p.line_segment(
             [term.left_top() + vec2(8., 14.), term.right_top() + vec2(-8., 14.)],
             (1.5, workspace::TINT[0].gamma_multiply(1.6)),

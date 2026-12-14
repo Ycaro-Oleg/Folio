@@ -317,22 +317,34 @@ impl App {
             self.zoom_to(self.z * 1.12);
         }
     }
-    fn dock(&mut self, ui: &mut Ui, r: Rect, ctx: &Context, th: &theme::Theme) -> Rect {
-        let p = ui.painter().clone();
+    /// Dock cells in order, with the x of each group separator.
+    fn dock_cells(&self, r: Rect) -> (Vec<(Rect, &'static DockItem)>, Vec<f32>) {
         let dock = self.dock_rect(r);
-        elevated(&p, dock, 28, th.surface, th.line_soft, 1);
         let mut x = dock.left() + PAD;
-        let mut cells = vec![];
+        let (mut cells, mut seps) = (vec![], vec![]);
         for (g, group) in DOCK.iter().enumerate() {
             if g > 0 {
-                let sx = x + SEP / 2. - GAP / 2.;
-                p.line_segment([pos2(sx, dock.top() + 16.), pos2(sx, dock.bottom() - 16.)], (1., th.line_soft));
+                seps.push(x + SEP / 2. - GAP / 2.);
                 x += SEP - GAP;
             }
             for d in group.iter() {
                 cells.push((rr(x, dock.top() + 8., CELL, CELL), d));
                 x += CELL + GAP;
             }
+        }
+        (cells, seps)
+    }
+    /// Screen rect of a dock tool by name (for tests and scripted captures).
+    pub(crate) fn dock_cell(&self, r: Rect, name: &str) -> Option<Rect> {
+        self.dock_cells(r).0.into_iter().find(|(_, d)| d.name == name).map(|(c, _)| c)
+    }
+    fn dock(&mut self, ui: &mut Ui, r: Rect, ctx: &Context, th: &theme::Theme) -> Rect {
+        let p = ui.painter().clone();
+        let dock = self.dock_rect(r);
+        elevated(&p, dock, 28, th.surface, th.line_soft, 1);
+        let (cells, seps) = self.dock_cells(r);
+        for sx in seps {
+            p.line_segment([pos2(sx, dock.top() + 16.), pos2(sx, dock.bottom() - 16.)], (1., th.line_soft));
         }
         let active = cells
             .iter()
@@ -362,7 +374,8 @@ impl App {
                 clicked = Some(d.act);
             }
         }
-        let sx = x + SEP / 2. - GAP / 2.;
+        let last = cells.last().map_or(dock.left() + PAD, |(c, _)| c.right() + GAP);
+        let sx = last + SEP / 2. - GAP / 2.;
         p.line_segment([pos2(sx, dock.top() + 16.), pos2(sx, dock.bottom() - 16.)], (1., th.line_soft));
         if Btn::new("square-terminal", "Agent")
             .tone(Tone::Primary)
