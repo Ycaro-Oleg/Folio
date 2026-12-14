@@ -9,10 +9,13 @@ mod agent;
 mod board_tests;
 mod clipboard;
 mod context;
+mod crew;
 mod export;
+mod flow;
 mod history;
 mod ink;
 mod library;
+mod providers;
 mod scene;
 mod selection;
 mod shapes;
@@ -64,6 +67,8 @@ struct App {
     shot: String,
     frames: u32,
     pending: Option<(u64, f64)>,
+    /// Agent roles, handoffs and flow animations (agents feature).
+    crew: crew::Crew,
     _lock: Option<fs::File>,
     /// Board editor state: selection, gestures, styles, undo history, camera glide.
     ed: selection::Editor,
@@ -150,7 +155,8 @@ impl eframe::App for App {
         if !self.shot.is_empty() {
             self.frames += 1;
             ctx.request_repaint();
-            if self.frames == 145 {
+            self.capture_tick(ctx);
+            if self.capture_due(time) {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
             }
             for event in ctx.input(|i| i.events.clone()) {
@@ -188,7 +194,7 @@ fn main() -> eframe::Result {
         .filter(|s| {
             matches!(
                 s.as_str(),
-                "paper" | "picker" | "shell" | "links" | "bundle" | "library" | "search" | "rename" | "trash" | "export" | "ink" | "narrow"
+                "paper" | "picker" | "shell" | "links" | "bundle" | "library" | "search" | "rename" | "trash" | "export" | "ink" | "narrow" | "agents" | "agents-narrow" | "agents-edit" | "agents-roles" | "install" | "quit" | "picker-narrow"
             )
         })
         .unwrap_or_default();
@@ -210,7 +216,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size(if narrow || shot == "narrow" { [820., 580.] } else { [1220., 770.] })
+            .with_inner_size(if narrow || shot == "narrow" || shot.ends_with("-narrow") { [820., 580.] } else { [1220., 770.] })
             .with_min_inner_size([820., 580.]),
         ..Default::default()
     };
@@ -268,7 +274,13 @@ fn main() -> eframe::Result {
                     notice = format!("Project folder binding not applied: {e}");
                     false
                 });
+            let crew = if lock.is_some() {
+                crew::Crew::load(path.with_file_name("crew.json"))
+            } else {
+                crew::Crew::default()
+            };
             let mut app = App {
+                crew,
                 lib: Browser::default(),
                 setup: workspace::Setup::default(),
                 data,
@@ -306,6 +318,8 @@ fn main() -> eframe::Result {
             if matches!(app.shot.as_str(), "library" | "search" | "rename" | "trash" | "export") {
                 app.sample_library(ctx);
             }
+            // Find installed agent CLIs early so the New terminal picker opens settled.
+            providers::refresh(ctx);
             if matches!(app.shot.as_str(), "links" | "bundle") {
                 app.data.library.right = app.shot == "bundle";
                 app.data.library.project = "Navigation study".into();
@@ -338,7 +352,7 @@ fn main() -> eframe::Result {
                 app.ink_scene();
                 app.data.library.hidden = app.shot == "ink";
             }
-            if app.shot == "picker" {
+            if matches!(app.shot.as_str(), "picker" | "picker-narrow" | "install") {
                 if let Ok(raw) = fs::read(&app.path) {
                     if let Ok(mut saved) = serde_json::from_slice::<Book>(&raw) {
                         let _ = workspace::apply_binding(&mut saved, &bind);
@@ -347,12 +361,21 @@ fn main() -> eframe::Result {
                     }
                 }
 
+                providers::warm();
                 app.open_setup(false);
+                if app.shot == "install" {
+                    providers::simulate_missing(2);
+                    app.chosen = 2;
+                    app.setup.role = crew::Role::suggested(2);
+                }
+            }
+            if app.shot.starts_with("agents") || app.shot == "quit" {
+                app.capture_agents(ctx);
             }
             if app.shot == "shell" {
                 app.data.items.truncate(1);
                 app.add(3, ctx).unwrap();
-                app.terms[&3].send(b"Write-Output (41+1)\r").unwrap();
+                app.terms[&3].send(crew::SHELL_DEMO.as_bytes()).unwrap();
             }
             if narrow {
                 app.shot.push_str("-narrow");
@@ -391,6 +414,7 @@ impl App {
             pending: None,
             _lock: None,
             ed: Default::default(),
+            crew: crew::Crew::default(),
         }
     }
 }
@@ -532,6 +556,9 @@ fn canvas_workflow() {
     app.choose_link(3);
     assert!(matches!(app.dialog, Some(Dialog::Send(1, 3))));
     app.send_image(1, 3, 0.).unwrap();
+    // The handoff is recorded and particles start along the link (agents feature).
+    assert_eq!(app.crew.handoffs.last().map(|h| (h.agent, h.outgoing, h.summary.as_str())), Some((3, false, "1 sketch")));
+    assert_eq!(app.crew.flows.len(), 1);
     std::thread::sleep(std::time::Duration::from_millis(400));
     app.terms[&3].send(b"\r").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(550));
@@ -540,6 +567,17 @@ fn canvas_workflow() {
     app.save_board();
     let restored: Book = serde_json::from_slice(&fs::read(&app.path).unwrap()).unwrap();
     assert_eq!(restored.links, vec![(1, 3)]);
+    // An agent board edit applies as one batch, shows the banner and undoes in one step.
+    let before = (app.data.items.len(), app.data.links.len());
+    let ops = serde_json::json!({"ops": [["note", "From the agent", 40, 40], ["link", -1, 3]]});
+    assert_eq!(app.request(&ctx, 3, &ops).unwrap()["ok"], 2);
+    assert_eq!((app.data.items.len(), app.data.links.len()), (before.0 + 1, before.1 + 1));
+    assert!(app.history.is_some() && app.crew.edit.is_some());
+    app.dirty = false;
+    frame(&mut app, vec![]);
+    app.undo_agent_edit(&ctx);
+    assert_eq!((app.data.items.len(), app.data.links.len()), before);
+    assert!(app.history.is_none() && app.crew.edit.is_none());
     let mut note = Item::new(4, NOTE, 0., 0., String::new());
     note.body = "Match navbar on every screen".into();
     app.data.items.push(note);

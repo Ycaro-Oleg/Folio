@@ -44,9 +44,16 @@ unsafe extern "system" fn on_message(
         RemoveWindowSubclass(hwnd, Some(on_message), id);
     }
     if msg == WM_KEYDOWN && paste_key(w, GetKeyState(VK_CONTROL as i32) < 0, l & (1 << 30) != 0) {
-        if [2, 8, 17, *PNG.get().unwrap_or(&0)]
+        // Text wins: copies from Office or browsers carry a picture next to the text, and
+        // that paste belongs to the focused terminal or note.
+        // CF_UNICODETEXT and CF_TEXT.
+        let text = [13u32, 1]
             .iter()
-            .any(|&format| format != 0 && IsClipboardFormatAvailable(format) != 0)
+            .any(|&format| IsClipboardFormatAvailable(format) != 0);
+        if !text
+            && [2, 8, 17, *PNG.get().unwrap_or(&0)]
+                .iter()
+                .any(|&format| format != 0 && IsClipboardFormatAvailable(format) != 0)
         {
             REQUEST.store(true, Ordering::Release);
             if let Some(ctx) = CTX.get() {

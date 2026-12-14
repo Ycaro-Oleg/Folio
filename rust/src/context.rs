@@ -324,6 +324,8 @@ impl App {
         }
         let prompt = self.stage(b)?;
         self.terms[&b].paste(&prompt)?;
+        let task = self.task.clone();
+        flow::context_sent(&mut self.crew, &self.data, b, &task, time);
 
         self.pending = Some((b, time + 0.45));
         self.dirty = true;
@@ -339,7 +341,7 @@ impl App {
         text(
             &p,
             pos + vec2(24., 33.),
-            &format!("{} linked items for {}", ids.len(), self.find(b).name()),
+            &format!("{} linked item{} → {}", ids.len(), if ids.len() == 1 { "" } else { "s" }, self.find(b).name()),
             20.,
             INK,
             true,

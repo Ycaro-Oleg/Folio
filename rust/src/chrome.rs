@@ -120,24 +120,8 @@ impl App {
             self.reset();
             self.open_setup(false);
         }
-        if self.history.is_some()
-            && btn(
-                ui,
-                rr(view.left() + 14., 76., 161., 34.),
-                "undo-2",
-                "Undo agent edit",
-                "Restore the previous canvas",
-                true,
-            )
-        {
-            if let Some((items, links)) = self.history.take() {
-                self.data.items = items;
-                self.data.links = links;
-                self.load_images(ctx);
-                self.dirty = true;
-                self.reset();
-            }
-        }
+        // "<Agent> edited the board · Undo · Review" (agents feature, agent.rs).
+        self.edit_banner(ui, view, ctx);
         if !self.notice.is_empty() {
             let n = Rect::from_center_size(dock.center() - vec2(0., 53.), vec2(485., 32.));
             p.rect_filled(n, 14, CARD);
