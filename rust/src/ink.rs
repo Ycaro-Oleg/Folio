@@ -6,6 +6,7 @@
 //! feathered triangle ribbon. PNG export ([`raster`]) fills the same outline with
 //! tiny-skia, so a linked sketch looks exactly like the board.
 use super::*;
+use std::sync::Arc;
 
 /// Six warm inks that sit on cream paper: graphite, vermilion, ochre, leaf, indigo, plum.
 pub(crate) const INKS: [Color32; 6] = [
@@ -361,20 +362,75 @@ pub(crate) fn stroke(m: &mut Mesh, line: &[[f32; 2]], pen: Pen, at: Pos2, z: f32
     let col = color(pen);
     ribbon(m, &s, if fade { faded(col) } else { col }, aa);
 }
+/// An item's tessellated ink, kept between frames (see [`paint`]).
+struct Kept {
+    /// Hash of everything the meshes depend on except their position.
+    key: u64,
+    at: Pos2,
+    /// Pass number of the last frame that painted it.
+    used: u64,
+    /// Highlighters, then pens.
+    meshes: [Arc<Mesh>; 2],
+}
+thread_local! {
+    static KEPT: std::cell::RefCell<HashMap<u64, Kept>> = Default::default();
+}
+/// Hash of an item's strokes and of how they are drawn (zoom, pixel size, theme, erase
+/// preview): equal keys produce identical meshes up to translation.
+fn ink_key(o: &Item, z: f32, aa: f32, erase: &[usize]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (z.to_bits(), aa.to_bits(), t().dark, erase).hash(&mut h);
+    for (i, l) in o.lines.iter().enumerate() {
+        let pen = o.stroke_pen(i);
+        (pen.color, pen.size, pen.marker, l.len()).hash(&mut h);
+        for q in l {
+            h.write_u64(u64::from(q[0].to_bits()) << 32 | u64::from(q[1].to_bits()));
+        }
+    }
+    h.finish()
+}
 /// Paint all strokes of a sketch or drawing. Highlighters go underneath the pens.
 /// `erase` lists stroke indices previewed as erased.
+///
+/// Tessellation is the costly part of a board frame, so the meshes are kept per item:
+/// hovering, selecting or redrawing reuses them as they are, and panning only moves their
+/// vertices. They are rebuilt when the strokes, the zoom, the theme or the erase preview
+/// change. Entries unused for a few seconds are dropped.
 pub(crate) fn paint(p: &Painter, o: &Item, at: Pos2, z: f32, erase: &[usize]) {
     let aa = 1. / p.ctx().pixels_per_point();
-    let mut marks = Mesh::default();
-    let mut pens = Mesh::default();
-    for (i, line) in o.lines.iter().enumerate() {
-        let pen = o.stroke_pen(i);
-        let mesh = if pen.marker { &mut marks } else { &mut pens };
-        stroke(mesh, line, pen, at, z, aa, erase.contains(&i));
-    }
-    for m in [marks, pens] {
+    let key = ink_key(o, z, aa, erase);
+    let pass = p.ctx().cumulative_pass_nr();
+    let meshes = KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if pass % 240 == 0 {
+            kept.retain(|_, e| pass.saturating_sub(e.used) < 240);
+        }
+        if let Some(e) = kept.get_mut(&o.id).filter(|e| e.key == key) {
+            let d = at - e.at;
+            if d != Vec2::ZERO {
+                for m in e.meshes.iter_mut().filter(|m| !m.is_empty()) {
+                    Arc::make_mut(m).translate(d);
+                }
+                e.at = at;
+            }
+            e.used = pass;
+            return e.meshes.clone();
+        }
+        let mut marks = Mesh::default();
+        let mut pens = Mesh::default();
+        for (i, line) in o.lines.iter().enumerate() {
+            let pen = o.stroke_pen(i);
+            let mesh = if pen.marker { &mut marks } else { &mut pens };
+            stroke(mesh, line, pen, at, z, aa, erase.contains(&i));
+        }
+        let meshes = [Arc::new(marks), Arc::new(pens)];
+        kept.insert(o.id, Kept { key, at, used: pass, meshes: meshes.clone() });
+        meshes
+    });
+    for m in meshes {
         if !m.is_empty() {
-            p.add(Shape::mesh(m));
+            p.add(Shape::Mesh(m));
         }
     }
 }
